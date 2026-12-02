@@ -120,6 +120,53 @@ RUN apt-get update && RTI_NC_LICENSE_ACCEPTED=yes apt-get install --no-install-r
   ${UNION_BUILD_DEPENDS} ${UNION_RUN_DEPENDS} && \
   rm -rf /var/lib/apt/lists/*
 
+{% if os_version == 'resolute' %}
+# Boost >= 1.89 no longer ships a boost_system CMake package (the library is header-only), but many
+# ROS packages still call find_package(Boost COMPONENTS system). Provide an empty Boost::system target.
+RUN d=/opt/tailor_cmake_shims/boost_system && mkdir -p "$d" && \
+    printf '%s\n' \
+      'if(NOT TARGET Boost::system)' \
+      '  add_library(Boost::system INTERFACE IMPORTED)' \
+      'endif()' \
+      'if(NOT TARGET boost_system)' \
+      '  add_library(boost_system INTERFACE IMPORTED)' \
+      'endif()' \
+      'set(boost_system_FOUND TRUE)' > "$d/boost_system-config.cmake" && \
+    printf '%s\n' \
+      'set(PACKAGE_VERSION "${PACKAGE_FIND_VERSION}")' \
+      'set(PACKAGE_VERSION_COMPATIBLE TRUE)' \
+      'set(PACKAGE_VERSION_EXACT TRUE)' > "$d/boost_system-config-version.cmake"
+ENV CMAKE_PREFIX_PATH=/opt/tailor_cmake_shims
+# GCC 15 turns C diagnostics that old vendored C code trips into errors
+ENV CFLAGS="-Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=implicit-int"
+# build_depend of fkie_multimaster_msgs that isn't pulled in by the flavour dependency lists
+RUN apt-get update && apt-get install --no-install-recommends -y python3-grpc-tools && rm -rf /var/lib/apt/lists/*
+# ROS 1 genmsg/gencpp and rosidl need empy 3.x; the distro ships 4.x
+RUN python3 -m pip install --break-system-packages --ignore-installed --no-deps "empy==3.3.4"
+RUN printf '%s\n' \
+      'if(NOT TARGET JsonCpp::JsonCpp)' \
+      '  add_library(JsonCpp::JsonCpp INTERFACE IMPORTED GLOBAL)' \
+      '  set_target_properties(JsonCpp::JsonCpp PROPERTIES INTERFACE_INCLUDE_DIRECTORIES /usr/include/jsoncpp INTERFACE_LINK_LIBRARIES /usr/lib/x86_64-linux-gnu/libjsoncpp.so)' \
+      'endif()' > /opt/tailor_cmake_shims/jsoncpp_target.cmake
+# xtensor >= 0.26 moved headers into subdirectories; provide forwarding headers for the old flat paths
+RUN mkdir -p /opt/tailor_cmake_shims/include/xtensor && \
+    cd /usr/include/xtensor && for f in $(ls */*.hpp); do \
+      b=$(basename "$f"); [ -e "$b" ] || [ -e "/opt/tailor_cmake_shims/include/xtensor/$b" ] || \
+      printf '#include <xtensor/%s>\n' "$f" > "/opt/tailor_cmake_shims/include/xtensor/$b"; done
+# Legacy boost::asio::io_service API shim (removed in Boost 1.87), picked up via the wrapper's -isystem
+COPY tailor-distro/tailor_distro/compat_headers/resolute /opt/tailor_cmake_shims/include
+# Many packages hardcode -std=c++11/14, which Boost >= 1.89 headers no longer compile with; force gnu++17
+RUN printf '%s\n' \
+      '#!/bin/bash' \
+      'args=()' \
+      'for a in "$@"; do' \
+      '  case "$a" in -std=c++0x|-std=c++11|-std=c++14|-std=gnu++0x|-std=gnu++11|-std=gnu++14) a=-std=gnu++17;; esac' \
+      '  args+=("$a")' \
+      'done' \
+      'exec /usr/bin/g++ -isystem /opt/tailor_cmake_shims/include -include boost/type_traits/add_const.hpp -include cstdint "${args[@]}" -Wno-error -DPCL_SILENCE_MALLOC_WARNING=1' > /opt/tailor_cmake_shims/g++-std17 && \
+    chmod +x /opt/tailor_cmake_shims/g++-std17
+{% endif %}
+
 # Create venv
 RUN python3 -m venv --system-site-packages /opt/tailor_venv
 ENV VIRTUAL_ENV=/opt/tailor_venv
