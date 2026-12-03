@@ -458,7 +458,10 @@ def main():
         # Source fixes for packages that don't build against the resolute toolchain; paths are relative to base_path.
         # Idempotent: patches that are already applied are skipped.
         # They live in the rosdistro repo (config/source_patches/<os>/<ros_distro>), next to the recipe.
-        patch_dir = args.source_patches / "resolute" / args.ros_distro
+        patch_dir = (args.source_patches / "resolute" / args.ros_distro).resolve()
+        if not patch_dir.is_dir():
+            sys.exit(f"Source patch directory {patch_dir} not found; use --source-patches")
+        # Absolute paths: patch is run with -d, so a relative -i path would be resolved inside base_path.
         for patch_file in sorted(patch_dir.glob("*.patch")):
             patch_cmd = ["patch", "-p1", "-d", str(base_path), "-i", str(patch_file)]
             if subprocess.run(patch_cmd + ["-R", "--dry-run", "-s"], capture_output=True).returncode == 0:
