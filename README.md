@@ -13,6 +13,23 @@ even if `deploy=true`. The tooling image is still pushed to the Docker registry
 so subsequent stages can use it on other agents. Normal builds continue through
 all stages and reuse the generated graphs and Dockerfiles.
 
+## Upstream mirrors for production releases
+
+For a production release label `X.Y.Z`, `mirror_upstream` copies the existing
+`X.Y-rc` upstream mirror for each Ubuntu distribution instead of fetching the
+upstream repositories again. It copies only packages referenced by that mirror,
+not the packages built and published under the RC label. A missing or incomplete
+RC mirror fails the build; create the RC mirror first.
+
+An existing production mirror is still reused unless `--force-mirror` is set;
+forcing a production mirror copies the current RC mirror rather than fetching
+upstream. `--mirror-source-label` can override the source for a production
+release. Without `--publish`, promotion checks the source but does not write.
+Keep the RC mirror available for future production releases. Rebuilding the RC
+mirror can change what a later production release copies, so avoid forcing it
+between candidate testing and release. As with other APT publications, replacing
+an existing mirror is not atomic for readers.
+
 ## Installing packages
 
 In order to have access to the packages published by tailor-distro, add it to your apt configuration:
