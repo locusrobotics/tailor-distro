@@ -112,17 +112,27 @@ tailor_manage query --distro ros2 --name-pattern '.*rmw.*'
 ```
 
 ### Pin
-Pin a repository in a distribution to the latest tag on the repository's development branch.
+By default, `pin` uses the version published in the upstream ROS distribution
+configured in `config/recipes.yaml`. It strips Bloom's packaging revision
+(`7.1.7-1` becomes `7.1.7`) and verifies the exact source tag (`7.1.7` or
+`v7.1.7`). It does not choose a newer tag or change the source branch.
+Use `--upstream-distro` or `--upstream-index` to override the configured upstream.
+
+A local source URL that differs from upstream, a separate local release
+repository, or a missing matching source tag is reported and left unchanged.
+Existing release tag templates and package allowlists are preserved. Use
+`--latest-tag` to opt into the original branch-based behavior, for example
+for Locus repositories that aren't released in an upstream distribution.
 
 ```
-# Pin the ros_comm repository
+# Pin ros_comm to the published release in the configured ROS 1 upstream
 tailor_manage pin --distro ros1 ros_comm
 
-# Pin all unpinned repositories in ROS1 distribution from locusrobotics
-tailor_manage pin --distro ros1 $(tailor_manage query --distro ros1 --url-pattern '.*locusrobotics.*' --unpinned)
+# Pin image_pipeline to the version published for Lyrical
+tailor_manage pin --distro ros2 --upstream-distro lyrical image_pipeline
 
-# Pin all unpinned repositories in ROS1 distribution from outside locusrobotics
-tailor_manage pin --distro ros1 $(tailor_manage query --distro ros1 --url-pattern '^((?!locusrobotics).)*$' --unpinned)
+# Find tags on the local source branches for unpinned Locus repositories
+tailor_manage pin --distro ros1 --latest-tag $(tailor_manage query --distro ros1 --url-pattern '.*locusrobotics.*' --unpinned)
 ```
 
 ### Compare
