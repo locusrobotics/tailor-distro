@@ -11,7 +11,7 @@ from typing import List, Tuple, Dict
 import yaml
 
 from . import YamlLoadAction, distribution_env
-from .blossom import Graph, GraphPackage, collect_root_packages
+from .blossom import Graph, GraphPackage
 
 
 def compute_rebuild_triggers(
