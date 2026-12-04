@@ -9,7 +9,6 @@ def rosdistro_index = 'rosdistro/rosdistro/index.yaml'
 def workspace_dir = 'workspace'
 
 def distributions = []
-def recipes = [:]
 
 def graphs_dir = workspace_dir + '/graphs'
 def src_dir = workspace_dir + '/src'
@@ -18,11 +17,8 @@ def debian_dir = workspace_dir + '/debian'
 def srcStash = { release -> release + '-src' }
 def parentImage = { release, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME }
 def bundleImage = { release, os_version, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-bundle-' + os_version + '-' + env.BRANCH_NAME }
-def debianStash = { recipe -> recipe + "-debian"}
 def packageStash = { release, distribution -> release + "-" + distribution + "-packages"}
-def recipeStash = { recipe -> recipe + "-recipes"}
 def graphStash = { release -> release + "-graphs"}
-def cacheTag = { distribution, release_label -> distribution + "-" + release_label}
 
 def FAILED_STAGE  = ''
 
