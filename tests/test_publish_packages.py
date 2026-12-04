@@ -43,6 +43,13 @@ def test_num_to_keep():
     assert build_deletion_list(packages, num_to_keep=2, distribution="asdf") == keep_last_two_num
 
 
+def test_num_to_keep_uses_debian_version_order():
+    older = PackageEntry('conveyor-localization', '0.16.9-20261203.220158+src9e45b4f', 'amd64')
+    newer = PackageEntry('conveyor-localization', '0.16.10-20261204.100524+src8c91774', 'amd64')
+
+    assert build_deletion_list([older, newer], num_to_keep=1) == {older}
+
+
 def test_date_to_keep():
     assert build_deletion_list(packages, date_to_keep=from_date, distribution="asdf") == keep_last_two_days
 
