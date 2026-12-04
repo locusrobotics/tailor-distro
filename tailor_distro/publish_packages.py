@@ -6,7 +6,10 @@ import re
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cmp_to_key
 from typing import Iterable, Dict, Set, Optional, Tuple, List
+
+import apt_pkg
 
 from . import gpg_import_keys, PackageEntry, \
     deb_s3_common_args, deb_s3_list_packages, deb_s3_upload_packages, deb_s3_delete_packages
@@ -59,7 +62,7 @@ def build_deletion_list(packages: Iterable[PackageEntry],
     """Filter a debian package list down to packages to be deleted given some rules.
     :param packages: packages to filter
     :param distribution: distribution name to strip from version
-    :param num_to_keep: number of packages of the same to keep
+    :param num_to_keep: number of newest versions to keep per package and architecture, in Debian version order
     :param date_to_keep: date before which to discard packages
     :return: list of package names to delete
     """
@@ -73,14 +76,17 @@ def build_deletion_list(packages: Iterable[PackageEntry],
 
     delete_packages: Set[PackageEntry] = set()
 
-    for (name, arch), version_set in package_versions.items():
-        sorted_pkgs = sorted(version_set, key=lambda p: p.version)
+    if num_to_keep is not None:
+        apt_pkg.init_system()
+    version_key = cmp_to_key(apt_pkg.version_compare)
 
+    for (name, arch), version_set in package_versions.items():
         if num_to_keep is not None:
+            sorted_pkgs = sorted(version_set, key=lambda p: version_key(p.version))
             # pylint: disable=E1130
             delete_packages.update(sorted_pkgs[:-num_to_keep])
         if date_to_keep is not None:
-            for pkg in sorted_pkgs:
+            for pkg in version_set:
                 version_string = parse_version(pkg.version)
                 if version_string is None:
                     continue
