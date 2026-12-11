@@ -108,10 +108,7 @@ def get_build_list(
     rebuild_all: bool = False,
     force_packages: List[str] = [],
 ) -> Tuple[List[GraphPackage], List[GraphPackage]]:
-    if recipe:
-        root_packages = recipe["distributions"][ros_distro]["root_packages"]
-    else:
-        root_packages = []
+    root_packages = graph.recipe_root_packages(recipe, ros_distro)
 
     packages, ignore = graph.build_list(ros_distro, root_packages, rebuild_all=rebuild_all, force_packages=force_packages)
 
@@ -259,15 +256,25 @@ def main():
     # Packages whose SHA matches apt are not being rebuilt; ignore them to suppress
     # the "packages in workspace but haven't been built" warning.
     rebuild_packages, apt_packages = get_build_list(
-        graph, args.ros_distro, rebuild_all=args.rebuild_all, force_packages=force_packages
+        graph, args.ros_distro, args.recipe, rebuild_all=args.rebuild_all, force_packages=force_packages
     )
-    apt_package_names = [pkg.name for pkg in apt_packages]
+
+    apt_package_names = sorted(
+        name for name in graph.packages[args.ros_distro].keys()
+        if name not in [pkg.name for pkg in rebuild_packages]
+    )
 
     if args.build_report:
         write_build_report(
             args.build_report, graph, args.ros_distro, rebuild_packages, apt_packages,
             args.rebuild_all, force_packages
         )
+
+    # Distro isn't referenced by the recipe (and nothing cross-distro requires
+    # it): skip optinstall creation and the colcon invocation entirely.
+    if not rebuild_packages and not apt_packages:
+        print(f"Nothing to build for {args.ros_distro}, skipping")
+        sys.exit(0)
 
     # Install previously-built packages from the apt repo so they are available
     # as dependencies during the build without needing to rebuild them.
@@ -382,6 +389,7 @@ def main():
     colcon_command = [
         sys.executable, "-m", "colcon", "package-debian",
         "--graph", str(args.graph),
+        "--recipe", str(args.recipe_path),
         "--ros-version", args.ros_distro,
         "--parallel-workers", str(args.parallel),
         "--base-paths", str(base_path),
