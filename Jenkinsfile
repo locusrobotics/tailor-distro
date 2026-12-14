@@ -18,7 +18,8 @@ def src_dir = workspace_dir + '/src'
 def debian_dir = workspace_dir + '/debian'
 
 def srcStash = { release -> release + '-src' }
-def parentImage = { release, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME }
+def parentCacheImage = { release, architecture, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME + '-cache-' + architecture }
+def parentImage = { release, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME + '-' + env.BUILD_NUMBER }
 def bundleImage = { release, os_version, architecture, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-bundle-' + os_version + '-' + architecture + '-' + env.BRANCH_NAME }
 def debianStash = { recipe -> recipe + "-debian"}
 def packageStash = { release, distribution, architecture -> release + "-" + distribution + "-" + architecture + "-packages"}
@@ -59,7 +60,7 @@ pipeline {
 
   stages {
     stage("Configure build parameters") {
-      agent { label('master') }
+      agent any
       steps {
         script {
           def overwriteReleaseLabelRaw = params.overwrite_release_label
@@ -89,6 +90,10 @@ pipeline {
             selector: upstream(fallbackToLastSuccessful: true),
           )
           stash(name: 'rosdistro', includes: 'rosdistro/**')
+          dir('tailor-distro') {
+            checkout(scm)
+          }
+          stash(name: 'tailor-distro', includes: 'tailor-distro/**')
         }
       }
       post {
@@ -99,47 +104,55 @@ pipeline {
     }
 
     stage("Build and test tailor-distro") {
-      agent { label('!arm64') }
+      agent none
       steps {
-        sh 'test "$(uname -m)" = x86_64'
         script {
-          dir('tailor-distro') {
-            checkout(scm)
+          def jobs = ['amd64', 'arm64'].collectEntries { architecture ->
+            [(architecture): { node(architecture) {
+              try {
+                sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
+                sh 'docker version'
+                unstash(name: 'tailor-distro')
+                unstash(name: 'rosdistro')
+                def image_label = parentImage(params.release_label, params.docker_registry) + '-' + architecture
+                def cache_label = parentCacheImage(params.release_label, architecture, params.docker_registry)
+                def parent_image
+                withEnv(['DOCKER_BUILDKIT=1']) {
+                  try {
+                    docker.withRegistry(params.docker_registry, docker_credentials) {
+                      docker.image(cache_label).pull()
+                    }
+                  } catch (all) {
+                    echo("Unable to pull ${cache_label} as a build cache")
+                  }
+                  withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'tailor_aws']]) {
+                    parent_image = docker.build(image_label,
+                      "${params.invalidate_docker_cache ? '--no-cache ' : ''}" +
+                      "--platform linux/${architecture} " +
+                      "-f tailor-distro/environment/Dockerfile --cache-from ${cache_label} " +
+                      "--build-arg AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID " +
+                      "--build-arg AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY " +
+                      "--build-arg AWS_REGION=${params.aws_region} " +
+                      "--build-arg BUILDKIT_INLINE_CACHE=1 " +
+                      "--build-arg APT_REFRESH_KEY=${params.apt_refresh_key} .")
+                  }
+                  docker.withRegistry(params.docker_registry, docker_credentials) {
+                    parent_image.push()
+                    sh "docker tag ${image_label} ${cache_label}"
+                    docker.image(cache_label).push()
+                  }
+                }
+              } finally {
+                library("tailor-meta@${params.tailor_meta}")
+                cleanDocker()
+                deleteDir()
+              }
+            }}]
           }
-          stash(name: 'tailor-distro', includes: 'tailor-distro/**')
-          def parent_image_label = parentImage(params.release_label, params.docker_registry)
-          def parent_image = docker.image(parent_image_label)
-
-          withEnv(['DOCKER_BUILDKIT=1']) {
-            try {
-              docker.withRegistry(params.docker_registry, docker_credentials) {parent_image.pull()}
-            } catch (all) {
-              echo("Unable to pull ${parent_image_label} as a build cache")
-            }
-
-            withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'tailor_aws']]) {
-              unstash(name: 'rosdistro')
-              parent_image = docker.build(parent_image_label,
-                "${params.invalidate_docker_cache ? '--no-cache ' : ''}" +
-                "-f tailor-distro/environment/Dockerfile --cache-from ${parent_image_label} " +
-                "--build-arg AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID " +
-                "--build-arg AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY " +
-                "--build-arg AWS_REGION=${params.aws_region} " +
-                "--build-arg BUILDKIT_INLINE_CACHE=1 " +
-                "--build-arg APT_REFRESH_KEY=${params.apt_refresh_key} .")
-            }
-            docker.withRegistry(params.docker_registry, docker_credentials) {
-              parent_image.push()
-            }
-          }
+          parallel(jobs)
         }
       }
       post {
-        cleanup {
-          library("tailor-meta@${params.tailor_meta}")
-          cleanDocker()
-          deleteDir()
-        }
         failure {
           script {
             FAILED_STAGE = "Build and test tailor-distro"
@@ -148,8 +161,31 @@ pipeline {
       }
     }
 
+    stage("Publish tooling image manifest") {
+      agent any
+      steps {
+        script {
+          def image_label = parentImage(params.release_label, params.docker_registry)
+          docker.withRegistry(params.docker_registry, docker_credentials) {
+            sh "docker manifest create ${image_label} ${image_label}-amd64 ${image_label}-arm64"
+            sh "docker manifest push --purge ${image_label}"
+          }
+        }
+      }
+      post {
+        cleanup {
+          deleteDir()
+        }
+        failure {
+          script {
+            FAILED_STAGE = "Publish tooling image manifest"
+          }
+        }
+      }
+    }
+
     stage("Setup recipes and pull sources") {
-      agent { label('!arm64') }
+      agent any
       steps {
         script {
           def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
@@ -222,7 +258,7 @@ pipeline {
       steps {
         script {
           def jobs = distributions.collectEntries { distribution ->
-            [distribution, { node('!arm64') {
+            [distribution, { node {
               try {
                 def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
                 retry(params.retries as Integer) {
@@ -263,7 +299,7 @@ pipeline {
     }
 
     stage("Generate package graphs") {
-      agent { label('!arm64') }
+      agent any
       steps {
         script {
           def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
@@ -310,7 +346,7 @@ pipeline {
         script {
           def jobs = distributions.collectEntries { distribution ->
             architectures.collectEntries { architecture ->
-            ["${distribution}-${architecture}", { node(architecture == 'arm64' ? 'arm64' : '!arm64') {
+            ["${distribution}-${architecture}", { node(architecture) {
               try {
                 sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
                 def unionBuild = [] as Set
@@ -403,7 +439,7 @@ pipeline {
         script {
           def jobs = distributions.collectEntries { distribution ->
             architectures.collectEntries { architecture ->
-            ["${distribution}-${architecture}", { node(architecture == 'arm64' ? 'arm64' : '!arm64') {
+            ["${distribution}-${architecture}", { node(architecture) {
               def build_workspace = "${pwd(tmp: true)}/${distribution}-${architecture}"
               try {
                 sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
@@ -476,7 +512,7 @@ pipeline {
         }
         always {
           script {
-            node('!arm64') {
+            node('amd64') {
               try {
                 def bundle_image = docker.image(bundleImage(params.release_label, 'noble', 'amd64', params.docker_registry))
                 retry(params.retries as Integer) {
@@ -500,7 +536,7 @@ pipeline {
       steps {
         script {
           def jobs = distributions.collectEntries { distribution ->
-            [distribution, { node('!arm64') {
+            [distribution, { node {
               try {
                 def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
                 retry(params.retries as Integer) {
@@ -542,7 +578,7 @@ pipeline {
         beforeAgent true
         expression { !params.graph_only }
       }
-      agent { label('!arm64') }
+      agent any
       steps {
         script {
           try {
@@ -578,7 +614,7 @@ pipeline {
         script {
           if (params.deploy) {
             def jobs = distributions.collectEntries { distribution ->
-              [distribution, { node('!arm64') {
+              [distribution, { node {
                 try {
                   def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
                   retry(params.retries as Integer) {

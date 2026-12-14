@@ -10,7 +10,8 @@ archived as Jenkins artifacts.
 Graph-only builds skip upstream mirroring, packaging-environment creation,
 package builds and publishing, S3 uploads and cleanup, and CDN invalidation,
 even if `deploy=true`. The tooling image is still pushed to the Docker registry
-so subsequent stages can use it on other agents. Normal builds continue through
+so subsequent stages can use it on other agents. Both native tooling variants
+are built even for graph-only builds. Normal builds continue through
 all stages and reuse the generated graphs and Dockerfiles.
 
 ## Architectures and native builders
@@ -26,10 +27,19 @@ Set `common.architecture_overrides.arm64.cxx_flags` explicitly to avoid using
 amd64-specific flags. Overrides may also contain `env` and
 `distributions.<ros1|ros2>.env`.
 
-The pipeline uses native agents labelled `arm64` for ARM builds and non-ARM
-agents for amd64 builds. Both need Docker and registry access; the ARM agent
-also needs the existing Jenkins build prerequisites. Images, build caches,
-graphs and package stashes are architecture-specific. Packages from both
+The pipeline uses native agents labelled `arm64` and `amd64` for the
+corresponding package and tooling-image builds. Configure these labels on the
+EC2 templates. Both need Docker and registry access, Git, and the existing
+Jenkins build prerequisites. Shared stages use `agent any` (or unlabelled
+`node` blocks); set the controller's executor count to **0** and ensure all
+eligible agents can run Docker as the Jenkins user. Agents used for signing
+also need the existing `$HOME/tailor/gpg` key mount.
+
+The tooling image is built natively for both architectures, then published as
+a multiarchitecture manifest using the Docker CLI's `manifest` command. Each
+build uses its own tooling-image tag; cache tags are architecture-specific.
+The image includes aptly 1.6.3 with verified amd64/arm64 archive checksums.
+Images, build caches, graphs and package stashes are architecture-specific. Packages from both
 architectures are published to the same APT release.
 
 Upstream mirrors default to amd64; add an `architectures` list to each mirror
