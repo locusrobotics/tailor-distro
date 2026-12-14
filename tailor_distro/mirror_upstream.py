@@ -4,11 +4,13 @@ import pathlib
 import subprocess
 import sys
 import yaml
+import apt_pkg
+import boto3
 
 from typing import TextIO, Iterable, Set, Mapping, Any
 from jinja2 import Environment, BaseLoader
 
-from . import aptly_configure, run_command, gpg_import_keys, deb_s3_common_args, deb_s3_list_packages
+from . import aptly_configure, run_command, gpg_import_keys, deb_s3_common_args, deb_s3_list_packages, get_bucket_name
 
 
 def gpg_receive_keys(upstream_keys: Iterable[str], keyservers: Iterable[str]):
@@ -32,7 +34,7 @@ def create_mirror(mirror_configurations: Mapping[str, Any], architectures: Itera
         for upstream_distribution in data['distributions']:
             label = f'{mirror}-{upstream_distribution}'
             command = [
-                'aptly', 'mirror', 'create', f"-architectures={','.join(architectures)}"
+                'aptly', 'mirror', 'create', f"-architectures={','.join(data.get('architectures', ['amd64']))}"
             ]
             try:
                 filter_string = (' | '.join(data['filters']))
@@ -75,6 +77,18 @@ def publish_mirror(snapshots: Iterable[str], version: str, architectures: Iterab
     ])
 
 
+def mirror_architectures(apt_repo: str, release_label: str, distribution: str) -> Set[str]:
+    key = f"{release_label}/ubuntu/dists/{distribution}-mirror/Release"
+    response = boto3.client("s3").get_object(Bucket=get_bucket_name(apt_repo), Key=key)
+    release = apt_pkg.TagSection(response["Body"].read().decode("utf-8"))
+    architectures = set(release["Architectures"].split())
+    checksums = release["SHA256"].splitlines()
+    return {
+        arch for arch in architectures
+        if any(f"{distribution}/binary-{arch}/Packages" in line.split()[-1] for line in checksums if line.split())
+    }
+
+
 def mirror_upstream(upstream_template: TextIO, version: str, apt_repo: str, release_label: str, distribution: str,
                     keys: Iterable[pathlib.Path] = [], force_mirror: bool = False, publish: bool = False):
     """Create and publish an upstream mirror.
@@ -91,6 +105,9 @@ def mirror_upstream(upstream_template: TextIO, version: str, apt_repo: str, rele
         'distribution': distribution
     }
 
+    upstream_yaml = Environment(loader=BaseLoader()).from_string(upstream_template.read()).render(**context)
+    upstream = yaml.safe_load(upstream_yaml)
+
     # Check if mirror already exists
     common_args = deb_s3_common_args(apt_repo, 'ubuntu', distribution + "-mirror", release_label)
 
@@ -99,9 +116,13 @@ def mirror_upstream(upstream_template: TextIO, version: str, apt_repo: str, rele
 
     packages = deb_s3_list_packages(common_args)
 
-    if packages and not force_mirror:
+    existing_architectures = mirror_architectures(apt_repo, release_label, distribution) if packages else set()
+    missing_architectures = set(upstream['architectures']) - existing_architectures
+    if packages and not missing_architectures and not force_mirror:
         print(f"Found mirror in {apt_repo}, skipping mirror creation.", file=sys.stderr)
         return
+    if packages and missing_architectures and not publish:
+        raise RuntimeError(f"Existing mirror lacks architectures {sorted(missing_architectures)}; publish an updated mirror first")
 
     # Configure aptly endpoint
     endpoint = aptly_configure(apt_repo, release_label)
@@ -109,9 +130,6 @@ def mirror_upstream(upstream_template: TextIO, version: str, apt_repo: str, rele
     # Import publishing key
     gpg_import_keys(keys)
 
-    # Load configuration from yaml
-    upstream_yaml = Environment(loader=BaseLoader()).from_string(upstream_template.read()).render(**context)
-    upstream = yaml.safe_load(upstream_yaml)
     print(upstream_yaml, file=sys.stderr)
 
     # Trust keys from upstream repositories

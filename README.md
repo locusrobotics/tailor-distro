@@ -13,6 +13,37 @@ even if `deploy=true`. The tooling image is still pushed to the Docker registry
 so subsequent stages can use it on other agents. Normal builds continue through
 all stages and reuse the generated graphs and Dockerfiles.
 
+## Architectures and native builders
+
+Each flavour can declare `architectures: [amd64, arm64]`; omitted lists default
+to `amd64`. Only the dependency closure of flavours selected for an architecture
+is built. An empty `root_packages` list means all packages in that ROS
+distribution. A flavour can also declare `build_underlays`, mapping a ROS
+distribution to source packages needed for building but not added as runtime
+roots to the flavour metapackage.
+
+Set `common.architecture_overrides.arm64.cxx_flags` explicitly to avoid using
+amd64-specific flags. Overrides may also contain `env` and
+`distributions.<ros1|ros2>.env`.
+
+The pipeline uses native agents labelled `arm64` for ARM builds and non-ARM
+agents for amd64 builds. Both need Docker and registry access; the ARM agent
+also needs the existing Jenkins build prerequisites. Images, build caches,
+graphs and package stashes are architecture-specific. Packages from both
+architectures are published to the same APT release.
+
+Upstream mirrors default to amd64; add an `architectures` list to each mirror
+that supplies ARM dependencies, and include both architectures in the published
+mirror's top-level list. An existing mirror without the required published
+indexes must be updated before a non-deploy ARM build can use it. Updating the
+shared mirror publishes to S3 and requires an explicitly authorized deploy.
+Pipeline locks serialize cooperating jobs for each release and distribution;
+other publishers must be coordinated separately. A normal `deploy=false`
+build still pushes Docker images and performs some S3 uploads and cleanup.
+Before publishing ARM packages, the pipeline also checks that existing
+`Architecture: all` packages are present in the ARM index; it stops rather
+than publishing an incomplete index.
+
 ## Installing packages
 
 In order to have access to the packages published by tailor-distro, add it to your apt configuration:
@@ -30,6 +61,10 @@ echo "deb [arch=amd64] https://artifacts.locusbots.io/hotdog/ubuntu $VERSION_COD
 
 sudo apt-get update && sudo apt-get install -y locusrobotics-dev-hotdog
 ```
+
+For an ARM64 client, use `arch=arm64` in both source lines and install an
+ARM-enabled flavour, such as `locusrobotics-carriage-hotdog`, after it has
+been published.
 
 ## Get a working copy:
 

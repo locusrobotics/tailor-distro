@@ -3,6 +3,7 @@ import argparse
 import pathlib
 import sys
 import re
+import subprocess
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -68,7 +69,7 @@ def build_deletion_list(packages: Iterable[PackageEntry],
     """
     package_versions: Dict[Tuple[str, str], List[PackageEntry]] = {}
 
-    for package in packages:
+    for package in set(packages):
         if (package.name, package.arch) not in package_versions:
             package_versions[(package.name, package.arch)] = [package]
         else:
@@ -178,10 +179,26 @@ def publish_packages(packages: Iterable[pathlib.Path], release_label: str, apt_r
     if keys:
         gpg_import_keys(keys)
 
+    packages = tuple(packages)
+    existing_packages = deb_s3_list_packages(common_args)
+    all_packages = {pkg for pkg in existing_packages if pkg.arch == "all"}
+    if all_packages and not dry_run and any(
+        subprocess.check_output(["dpkg-deb", "-f", str(package), "Architecture"], text=True).strip() == "arm64"
+        for package in packages
+    ):
+        arm_packages = set(deb_s3_list_packages([*common_args, "--arch=arm64"]))
+        missing = all_packages - arm_packages
+        if missing:
+            raise RuntimeError(
+                f"ARM index is missing {len(missing)} existing Architecture: all packages; "
+                "populate the ARM index before publishing"
+            )
+
     if packages:
         deb_s3_upload_packages(packages, 'private', common_args, effective_key_homedir, dry_run)
 
-    existing_packages = deb_s3_list_packages(common_args)
+    if packages and not dry_run:
+        existing_packages = deb_s3_list_packages(common_args)
     plan = build_publish_plan(
         packages=packages,
         release_label=release_label,
@@ -204,6 +221,14 @@ def publish_packages(packages: Iterable[pathlib.Path], release_label: str, apt_r
         return plan
 
     if plan.packages_to_delete:
+        deleted = set(plan.packages_to_delete)
+        if any(
+            PackageEntry(pkg.name, pkg.version, "all") in existing_packages
+            and any(other.name == pkg.name and other.version == pkg.version and other.arch != "all"
+                    for other in existing_packages)
+            for pkg in deleted
+        ):
+            raise RuntimeError("Cannot safely delete packages with matching architecture-independent and architecture-specific versions")
         deb_s3_delete_packages(plan.packages_to_delete, 'private', common_args, effective_key_homedir, dry_run)
 
     if cleanup_stale_s3:

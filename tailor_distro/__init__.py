@@ -20,7 +20,7 @@ from typing import Iterable, List, Optional
 
 
 SCHEME_S3 = "s3://"
-ARCH_LIST = ["amd64", "armhf", "i386"]
+ARCH_LIST = ["amd64", "arm64", "armhf", "i386"]
 S3_CHUNK_SIZE = 1000
 DEB_S3_BIN = "deb-s3"
 
@@ -32,6 +32,21 @@ class YamlLoadAction(argparse.Action):
 
     def __call__(self, parser, namespace, value, option_string=None):
         setattr(namespace, self.dest, yaml.safe_load(pathlib.Path(value).open()))
+
+
+def flavours_for_architecture(recipe: dict, architecture: str) -> dict:
+    if architecture not in ("amd64", "arm64"):
+        raise ValueError(f"Unsupported architecture: {architecture}")
+    selected = {}
+    for name, flavour in recipe["flavours"].items():
+        architectures = flavour.get("architectures", ["amd64"])
+        if not isinstance(architectures, list) or not architectures:
+            raise ValueError(f"Flavor {name} must specify a non-empty architecture list")
+        if any(arch not in ("amd64", "arm64") for arch in architectures):
+            raise ValueError(f"Flavor {name} has an unsupported architecture: {architectures}")
+        if architecture in architectures:
+            selected[name] = flavour
+    return selected
 
 
 def distribution_env(common: dict, ros_distro: str) -> dict:
@@ -476,18 +491,21 @@ def deb_s3_delete_packages(packages: Iterable[PackageEntry], visibility: str, co
     else:
         gpg_key = get_gpg_key_id(key_homedir)
 
-    packages_and_versions = [f"{pkg.name}={pkg.version}" for pkg in packages]
+    grouped = {}
+    for package in packages:
+        grouped.setdefault(package.arch, []).append(f"{package.name}={package.version}")
 
-    command = [
-        DEB_S3_BIN, 'delete_batch', *packages_and_versions,
-        '--arch=amd64', '--do-package-remove',
-        f'--visibility={visibility}', f'--sign={gpg_key}', '--gpg-provider=gpg'
-    ]
-    command.extend(common_args)
-    if dry_run:
-        print(' '.join(command))
-    else:
-        run_command(command)
+    for architecture, packages_and_versions in sorted(grouped.items()):
+        command = [
+            DEB_S3_BIN, 'delete_batch', *packages_and_versions,
+            f'--arch={architecture}', '--do-package-remove',
+            f'--visibility={visibility}', f'--sign={gpg_key}', '--gpg-provider=gpg'
+        ]
+        command.extend(common_args)
+        if dry_run:
+            print(' '.join(command))
+        else:
+            run_command(command)
 
 def deb_s3_verify(common_args: Iterable[str], key_homedir: str, dry_run: bool = False):
     if dry_run:

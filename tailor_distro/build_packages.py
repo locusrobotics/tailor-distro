@@ -248,6 +248,9 @@ def main():
     args.graph = args.graph.resolve()
 
     graph = Graph.from_yaml(args.graph)
+    native_architecture = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    if native_architecture != graph.architecture:
+        raise RuntimeError(f"Graph targets {graph.architecture}, but builder is {native_architecture}")
 
     # Packages can be forced to rebuild via the CLI (--force-packages) and/or a
     # "force_rebuild_packages" list in the recipe's distribution config.
@@ -278,13 +281,15 @@ def main():
     ]
     if apt_names:
         print(f"[APT] Installing {len(apt_names)} unchanged packages...")
-        subprocess.run(["sudo", "-E", "apt-get", "update", "-qq"], check=False)
-        apt_result = subprocess.run(
+        subprocess.run(["sudo", "-E", "apt-get", "update", "-qq"], check=True)
+        subprocess.run(
             ["sudo", "-E", "apt-get", "install", "-y", "--no-install-recommends"] + apt_names,
-            check=False
+            check=True
         )
-        if apt_result.returncode != 0:
-            print("[APT] apt-get install failed, packages may not be available as dependencies")
+
+    if not rebuild_packages:
+        print(f"No {args.ros_distro} packages need to be built")
+        return
 
     install_path = (
         args.workspace
@@ -356,7 +361,10 @@ def main():
     for key,value in env.items():
         print(f"{key}={value}")
 
-    cxx_flags = args.recipe["common"]["cxx_flags"]
+    architecture_config = args.recipe["common"].get("architecture_overrides", {}).get(graph.architecture, {})
+    if graph.architecture != "amd64" and "cxx_flags" not in architecture_config:
+        raise ValueError(f"Missing cxx_flags override for {graph.architecture}")
+    cxx_flags = architecture_config.get("cxx_flags", args.recipe["common"]["cxx_flags"])
     cxx_standard = args.recipe["common"]["distributions"][args.ros_distro].get(
         "cxx_standard", args.recipe["common"]["cxx_standard"]
     )
@@ -364,6 +372,8 @@ def main():
 
     for key, value in distribution_env(args.recipe["common"], args.ros_distro).items():
         env[key] = str(value)
+    env.update(architecture_config.get("env", {}))
+    env.update(architecture_config.get("distributions", {}).get(args.ros_distro, {}).get("env", {}))
 
     env["ROS_DISTRO_OVERRIDE"] = f"{graph.organization}-{graph.release_label}"
     env["CATKIN_INSTALL_INTO_PREFIX_ROOT"] = "0"
@@ -415,6 +425,8 @@ def main():
 
     if force_packages:
         colcon_command.extend(["--force-packages"] + force_packages)
+    if graph.selected_roots is not None:
+        colcon_command.extend(["--packages-select"] + [pkg.name for pkg in rebuild_packages])
 
     print(f"Packages already built: {' '.join(apt_package_names)}")
 

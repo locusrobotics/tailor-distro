@@ -183,8 +183,11 @@ def package_debian(
     run_depends: List[str] | None = None,
     build_depends: List[str] | None = None,
     installed_size: str | None = None,
-    build_time: float | None = None
+    build_time: float | None = None,
+    architecture: str = "amd64",
 ):
+    if architecture not in ("amd64", "arm64"):
+        raise ValueError(f"Unsupported architecture: {architecture}")
     if run_depends is None:
         run_depends = []
     if build_depends is None:
@@ -205,6 +208,7 @@ def package_debian(
         "description": format_description(description),
         "debian_version": deb_version,
         "maintainer": maintainers,
+        "architecture": architecture,
     }
 
     if len(run_depends) > 0:
@@ -228,7 +232,7 @@ def package_debian(
             "dpkg-deb",
             "--build",
             staging_dir,
-            f"{deb_name}_{deb_version}_amd64_{os_version}.deb",
+            f"{deb_name}_{deb_version}_{architecture}_{os_version}.deb",
         ]
     )
     if p.returncode != 0:
