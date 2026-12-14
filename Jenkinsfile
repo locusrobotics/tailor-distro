@@ -98,8 +98,9 @@ pipeline {
     }
 
     stage("Build and test tailor-distro") {
-      agent any
+      agent { label('arm64') }
       steps {
+        sh 'uname -m'
         script {
           dir('tailor-distro') {
             checkout(scm)
