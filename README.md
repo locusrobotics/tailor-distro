@@ -27,9 +27,10 @@ Set `common.architecture_overrides.arm64.cxx_flags` explicitly to avoid using
 amd64-specific flags. Overrides may also contain `env` and
 `distributions.<ros1|ros2>.env`.
 
-The pipeline uses native agents labelled `arm64` and `amd64` for the
-corresponding package and tooling-image builds. Configure these labels on the
-EC2 templates. Both need Docker and registry access, Git, and the existing
+The pipeline uses native agents labelled `amazon-linux` for amd64 builds and
+`arm64` for ARM64 builds, retaining the existing EC2 template labels. The
+`builderLabels` mapping in the Jenkinsfile separates these labels from package
+architecture names. Both need Docker and registry access, Git, and the existing
 Jenkins build prerequisites. Shared stages use `agent any` (or unlabelled
 `node` blocks); set the controller's executor count to **0** and ensure all
 eligible agents can run Docker as the Jenkins user. Agents used for signing

@@ -10,6 +10,7 @@ def workspace_dir = 'workspace'
 
 def distributions = []
 def architectures = []
+def builderLabels = [amd64: 'amazon-linux', arm64: 'arm64']
 def recipes = [:]
 
 def recipes_dir = workspace_dir + '/recipes'
@@ -108,7 +109,7 @@ pipeline {
       steps {
         script {
           def jobs = ['amd64', 'arm64'].collectEntries { architecture ->
-            [(architecture): { node(architecture) {
+            [(architecture): { node(builderLabels[architecture]) {
               try {
                 sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
                 sh 'docker version'
@@ -346,7 +347,7 @@ pipeline {
         script {
           def jobs = distributions.collectEntries { distribution ->
             architectures.collectEntries { architecture ->
-            ["${distribution}-${architecture}", { node(architecture) {
+            ["${distribution}-${architecture}", { node(builderLabels[architecture]) {
               try {
                 sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
                 def unionBuild = [] as Set
@@ -439,7 +440,7 @@ pipeline {
         script {
           def jobs = distributions.collectEntries { distribution ->
             architectures.collectEntries { architecture ->
-            ["${distribution}-${architecture}", { node(architecture) {
+            ["${distribution}-${architecture}", { node(builderLabels[architecture]) {
               def build_workspace = "${pwd(tmp: true)}/${distribution}-${architecture}"
               try {
                 sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
@@ -512,7 +513,7 @@ pipeline {
         }
         always {
           script {
-            node('amd64') {
+            node(builderLabels['amd64']) {
               try {
                 def bundle_image = docker.image(bundleImage(params.release_label, 'noble', 'amd64', params.docker_registry))
                 retry(params.retries as Integer) {
