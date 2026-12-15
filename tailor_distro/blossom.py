@@ -399,8 +399,6 @@ class Graph:
         for flavour in flavours.values():
             for dist, config in flavour["distributions"].items():
                 roots[dist].update(config["root_packages"] or self.packages[dist].keys())
-            for dist, names in flavour.get("build_underlays", {}).items():
-                roots[dist].update(names)
         for dist, names in roots.items():
             for name in list(names):
                 names.update(self.all_source_depends(name, dist))

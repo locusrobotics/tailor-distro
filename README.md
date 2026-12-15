@@ -19,9 +19,9 @@ all stages and reuse the generated graphs and Dockerfiles.
 Each flavour can declare `architectures: [amd64, arm64]`; omitted lists default
 to `amd64`. Only the dependency closure of flavours selected for an architecture
 is built. An empty `root_packages` list means all packages in that ROS
-distribution. A flavour can also declare `build_underlays`, mapping a ROS
-distribution to source packages needed for building but not added as runtime
-roots to the flavour metapackage.
+distribution. Declare ROS 1 and ROS 2 roots directly under
+`distributions.ros1.root_packages` and `distributions.ros2.root_packages`;
+both sets become dependencies of the flavour metapackage.
 
 Set `common.architecture_overrides.arm64.cxx_flags` explicitly to avoid using
 amd64-specific flags. Overrides may also contain `env` and

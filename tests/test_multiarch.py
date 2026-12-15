@@ -8,6 +8,7 @@ from debian_packager import package_debian
 from tailor_distro import PackageEntry, deb_s3_delete_packages, flavours_for_architecture
 from tailor_distro.apt_tools import AptSandbox
 from tailor_distro.blossom import Graph, GraphPackage
+from tailor_distro.build_bundles import create_bundle_packages
 from tailor_distro.generate_graphs import generate_graphs
 from tailor_distro.mirror_upstream import create_mirror, mirror_architectures, mirror_upstream
 from tailor_distro.publish_packages import build_deletion_list, publish_packages
@@ -33,7 +34,7 @@ def test_architecture_flavours_default_and_validation():
         flavours_for_architecture(recipe, "arm64")
 
 
-def test_selected_roots_include_cross_distro_build_closure_only(tmp_path):
+def test_declared_ros1_and_ros2_roots_select_closure_and_bundle_dependencies(tmp_path, monkeypatch):
     ros1 = {
         "messages": package("messages", "ros1", ["catkin"]),
         "catkin": package("catkin", "ros1"),
@@ -48,12 +49,16 @@ def test_selected_roots_include_cross_distro_build_closure_only(tmp_path):
     graph = Graph("ubuntu", "noble", "test", "20261214.000000", "",
                   packages={"ros1": ros1, "ros2": ros2}, init_apt=False, architecture="arm64")
     graph.finalize()
-    graph.select_flavour_roots({
+    flavours = {
         "carriage": {
-            "distributions": {"ros2": {"root_packages": ["messages"]}},
-            "build_underlays": {"ros1": ["rosmsg"]},
+            "architectures": ["arm64"],
+            "distributions": {
+                "ros1": {"root_packages": ["messages", "rosmsg"]},
+                "ros2": {"root_packages": ["messages"]},
+            },
         },
-    })
+    }
+    graph.select_flavour_roots(flavours)
     assert graph.selected_roots == {
         "ros1": ["catkin", "messages", "rosmsg"],
         "ros2": ["generator", "messages"],
@@ -65,6 +70,14 @@ def test_selected_roots_include_cross_distro_build_closure_only(tmp_path):
     assert restored.architecture == "arm64"
     assert restored.selected_roots == graph.selected_roots
     assert set(restored.build_list("ros2")[0]) == {"generator", "messages"}
+    monkeypatch.chdir(tmp_path)
+    create_bundle_packages(restored, {"flavours": flavours})
+    artifact = tmp_path / "locusrobotics-carriage-test_20261214.000000noble_arm64_noble.deb"
+    depends = subprocess.check_output(["dpkg-deb", "-f", str(artifact), "Depends"], text=True).strip()
+    assert set(depends.split(", ")) == {
+        f"{pkg.debian_name(*restored.debian_info)} (= {pkg.debian_version(restored.build_date)})"
+        for pkg in (ros1["messages"], ros1["rosmsg"], ros2["messages"])
+    }
 
 
 def test_ros2_rebuilds_when_ros1_dependency_underlay_changes():
