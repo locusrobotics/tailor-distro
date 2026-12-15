@@ -48,8 +48,12 @@ that supplies ARM dependencies, and include both architectures in the published
 mirror's top-level list. An existing mirror without the required published
 indexes must be updated before a non-deploy ARM build can use it. Updating the
 shared mirror publishes to S3 and requires an explicitly authorized deploy.
-Pipeline locks serialize cooperating jobs for each release and distribution;
-other publishers must be coordinated separately. A normal `deploy=false`
+The pipeline uses `disableConcurrentBuilds()` to queue overlapping runs of the
+same job, while architecture builds remain parallel within a run. Both sets of
+debs are collected and published together once per Ubuntu release. Separate
+branches, jobs, and external publishers must not modify the same APT release
+concurrently; this job-level safeguard does not coordinate them.
+A normal `deploy=false`
 build still pushes Docker images and performs some S3 uploads and cleanup.
 Before publishing ARM packages, the pipeline also checks that existing
 `Architecture: all` packages are present in the ARM index; it stops rather
@@ -282,7 +286,6 @@ staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods toInteger java.lan
 ```
 
 Extra plugins:
-- Lockable Resources plugin
 - Basic Branch Build Strategies Plugin
 - Pipeline Utility Steps
 - Amazon EC2

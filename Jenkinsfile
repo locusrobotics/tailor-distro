@@ -57,6 +57,7 @@ pipeline {
 
   options {
     timestamps()
+    disableConcurrentBuilds()
   }
 
   stages {
@@ -270,11 +271,9 @@ pipeline {
                 parent_image.inside("-v $HOME/tailor/gpg:/gpg") {
                   unstash(name: 'rosdistro')
 
-                  lock(resource: "tailor-apt-${params.release_label}-${distribution}") {
-                    sh("mirror_upstream $upstream_yaml --version $params.timestamp --apt-repo $params.apt_repo " +
-                       "--release-label $params.release_label --distribution $distribution --keys /gpg/*.key " +
-                       "${params.force_mirror ? '--force-mirror' : ''} ${params.deploy ? '--publish' : ''}")
-                  }
+                  sh("mirror_upstream $upstream_yaml --version $params.timestamp --apt-repo $params.apt_repo " +
+                     "--release-label $params.release_label --distribution $distribution --keys /gpg/*.key " +
+                     "${params.force_mirror ? '--force-mirror' : ''} ${params.deploy ? '--publish' : ''}")
                 }
               } finally {
                   library("tailor-meta@${params.tailor_meta}")
@@ -550,12 +549,10 @@ pipeline {
                   }
                   unstash(name: 'rosdistro')
                   if (params.deploy) {
-                    lock(resource: "tailor-apt-${params.release_label}-${distribution}") {
-                      sh("publish_packages *.deb --release-label $params.release_label --apt-repo $params.apt_repo " +
-                          "--keys /gpg/*.key --distribution $distribution " +
-                          "${params.days_to_keep ? '--days-to-keep ' + params.days_to_keep : ''} " +
-                          "${params.num_to_keep ? '--num-to-keep ' + params.num_to_keep : ''}")
-                    }
+                    sh("publish_packages *.deb --release-label $params.release_label --apt-repo $params.apt_repo " +
+                        "--keys /gpg/*.key --distribution $distribution " +
+                        "${params.days_to_keep ? '--days-to-keep ' + params.days_to_keep : ''} " +
+                        "${params.num_to_keep ? '--num-to-keep ' + params.num_to_keep : ''}")
                   }
                 }
               } finally {
@@ -622,13 +619,11 @@ pipeline {
                     docker.withRegistry(params.docker_registry, docker_credentials) { parent_image.pull() }
                   }
                   parent_image.inside() {
-                    lock(resource: "tailor-apt-${params.release_label}-${distribution}") {
-                      sh("s3_versions_cleanup " +
-                        "--release-label ${params.release_label} " +
-                        "--apt-repo ${params.apt_repo - 's3://'} " +
-                        "--distribution ${distribution}"
-                      )
-                    }
+                    sh("s3_versions_cleanup " +
+                      "--release-label ${params.release_label} " +
+                      "--apt-repo ${params.apt_repo - 's3://'} " +
+                      "--distribution ${distribution}"
+                    )
                   }
                 } finally {
                   library("tailor-meta@${params.tailor_meta}")
