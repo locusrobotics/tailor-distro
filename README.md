@@ -36,6 +36,10 @@ Jenkins build prerequisites. Shared stages use `agent any` (or unlabelled
 eligible agents can run Docker as the Jenkins user. Agents used for signing
 also need the existing `$HOME/tailor/gpg` key mount.
 
+The `tailor_meta` parameter selects the `tailor-meta` shared-library revision.
+It is loaded once during initial configuration, before any parallel builds,
+so cleanup helpers are available without concurrent library loading.
+
 The tooling image is built natively for both architectures, then published as
 a multiarchitecture manifest using the Docker CLI's `manifest` command. Each
 build uses its own tooling-image tag; cache tags are architecture-specific.

@@ -65,6 +65,8 @@ pipeline {
       agent any
       steps {
         script {
+          library("tailor-meta@${params.tailor_meta}")
+
           def overwriteReleaseLabelRaw = params.overwrite_release_label
           def overwriteReleaseLabel = ''
           if (overwriteReleaseLabelRaw instanceof CharSequence) {
@@ -145,7 +147,6 @@ pipeline {
                   }
                 }
               } finally {
-                library("tailor-meta@${params.tailor_meta}")
                 cleanDocker()
                 deleteDir()
               }
@@ -242,7 +243,6 @@ pipeline {
           }
         }
         cleanup {
-          library("tailor-meta@${params.tailor_meta}")
           cleanDocker()
           deleteDir()
         }
@@ -276,7 +276,6 @@ pipeline {
                      "${params.force_mirror ? '--force-mirror' : ''} ${params.deploy ? '--publish' : ''}")
                 }
               } finally {
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()
@@ -324,7 +323,6 @@ pipeline {
           archiveArtifacts(artifacts: "$debian_dir/Dockerfile*, $graphs_dir/*", allowEmptyArchive: true)
         }
         cleanup {
-          library("tailor-meta@${params.tailor_meta}")
           cleanDocker()
           deleteDir()
         }
@@ -409,7 +407,6 @@ pipeline {
                       workingDir: "${workspace_dir}/dependencies",
                     )
                   }
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()
@@ -480,7 +477,6 @@ pipeline {
               } finally {
                 // Don't archive debs - too big. Consider s3 upload?
                 // archiveArtifacts(artifacts: "log/**", allowEmptyArchive: true)
-                library("tailor-meta@${params.tailor_meta}")
                 try {
                   if (fileExists(".")) {
                     deleteDir()
@@ -556,7 +552,6 @@ pipeline {
                   }
                 }
               } finally {
-                library("tailor-meta@${params.tailor_meta}")
                 cleanDocker()
                 try {
                   deleteDir()
@@ -593,7 +588,6 @@ pipeline {
               )
             }
           } finally {
-            library("tailor-meta@${params.tailor_meta}")
             cleanDocker()
             try {
               deleteDir()
@@ -626,7 +620,6 @@ pipeline {
                     )
                   }
                 } finally {
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()
