@@ -88,6 +88,7 @@ class GraphPackage:
     apt_candidate_version: str | None = None
     description: str | None = None
     maintainers: str | None = None
+    test_depends: List[str] = field(default_factory=list)
 
     def __hash__(self):
         return hash(self.path)
@@ -302,6 +303,10 @@ class Graph:
             ros1_depends=list(ros1_deps),
             description=package.description,
             maintainers=" ".join([str(p) for p in package.maintainers]),
+            test_depends=[
+                dep.name for dep in package.test_depends
+                if dep.evaluate_condition(conditions) or dep.evaluated_condition
+            ],
         )
 
         # Check if there is an APT candidate for the source package
@@ -356,6 +361,12 @@ class Graph:
         for distro, packages in self.packages.items():
             groups: Dict[str, List[str]] = {}
 
+            for package in packages.values():
+                for dep in package.test_depends:
+                    entry = f"t:{dep}"
+                    if dep in packages and entry not in package.source_depends:
+                        package.source_depends.append(entry)
+
             # First pass, initialize groups, and add dependencies accordingly
             for name, package in packages.items():
                 # Add to list of groups
@@ -407,6 +418,28 @@ class Graph:
         for name in list(roots.get("ros1", set())):
             roots["ros1"].update(self.all_source_depends(name, "ros1"))
         self.selected_roots = {dist: sorted(names) for dist, names in roots.items()}
+        for dist, names in self.selected_roots.items():
+            for name in names:
+                package = self.packages[dist][name]
+                for dep in package.test_depends:
+                    if dep in self.packages[dist]:
+                        continue
+                    try:
+                        definition = self._rosdep_view.lookup(dep)
+                        _, apt_packages = definition.get_rule_for_platform(
+                            os_name=self.os_name,
+                            os_version=self.os_version,
+                            installer_keys=["apt"],
+                            default_installer_key="apt",
+                        )
+                    except (KeyError, ResolutionError) as exc:
+                        raise RuntimeError(
+                            f"Cannot resolve test dependency {dep} of {dist}/{name}"
+                        ) from exc
+                    for apt_package in apt_packages:
+                        entry = f"t:{apt_package}"
+                        if entry not in package.apt_depends:
+                            package.apt_depends.append(entry)
 
     def _recurse_depends(self, depend: str, ros_distro: str, visited=None, rdeps=False):
         dep_type = "reverse_depends" if rdeps else "source_depends"
