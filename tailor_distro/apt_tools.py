@@ -19,12 +19,13 @@ Dir::State "var/lib/apt";
 Dir::Cache "var/cache/apt";
 Dir::Cache::archives "archives";
 APT::Architecture "{arch}";
+APT::Architectures "{arch}";
 Acquire::AllowInsecureRepositories "true";
 """
 
 
 class AptSandbox:
-    def __init__(self, sources: List[str], local_configs: List[Path] = []):
+    def __init__(self, sources: List[str], local_configs: List[Path] = [], architecture: str = "amd64"):
         self.root = Path(tempfile.mkdtemp(prefix="aptsandbox-"))
 
         for path in ["etc/apt", "etc/apt/preferences.d", "etc/apt/trusted.gpg.d", "var/lib/apt/lists", "var/cache/apt/archives", "var/cache/apt/archives/partial"]:
@@ -37,7 +38,7 @@ class AptSandbox:
         )
 
         (self.root / "etc/apt/apt.conf").write_text(
-            APT_CONFIG_TEMPLATE.format(root=self.root, arch="amd64")
+            APT_CONFIG_TEMPLATE.format(root=self.root, arch=architecture)
         )
 
         for local_path in local_configs:
@@ -72,6 +73,8 @@ class AptSandbox:
                     "-o", "Dir::State=var/lib/apt",
                     "-o", "Dir::Cache=var/cache/apt",
                     "-o", "Dir::Cache::archives=archives",
+                    "-o", f"APT::Architecture={architecture}",
+                    "-o", f"APT::Architectures={architecture}",
                     "update",
                 ],
                 check=True

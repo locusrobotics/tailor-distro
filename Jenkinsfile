@@ -9,6 +9,8 @@ def rosdistro_index = 'rosdistro/rosdistro/index.yaml'
 def workspace_dir = 'workspace'
 
 def distributions = []
+def architectures = []
+def builderLabels = [amd64: 'amazon-linux', arm64: 'arm64']
 def recipes = [:]
 
 def recipes_dir = workspace_dir + '/recipes'
@@ -17,10 +19,11 @@ def src_dir = workspace_dir + '/src'
 def debian_dir = workspace_dir + '/debian'
 
 def srcStash = { release -> release + '-src' }
-def parentImage = { release, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME }
-def bundleImage = { release, os_version, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-bundle-' + os_version + '-' + env.BRANCH_NAME }
+def parentCacheImage = { release, architecture, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME + '-cache-' + architecture }
+def parentImage = { release, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-parent-' + env.BRANCH_NAME + '-' + env.BUILD_NUMBER }
+def bundleImage = { release, os_version, architecture, docker_registry -> docker_registry - "https://" + ':tailor-distro-' + release + '-bundle-' + os_version + '-' + architecture + '-' + env.BRANCH_NAME }
 def debianStash = { recipe -> recipe + "-debian"}
-def packageStash = { release, distribution -> release + "-" + distribution + "-packages"}
+def packageStash = { release, distribution, architecture -> release + "-" + distribution + "-" + architecture + "-packages"}
 def recipeStash = { recipe -> recipe + "-recipes"}
 def graphStash = { release -> release + "-graphs"}
 def cacheTag = { distribution, release_label -> distribution + "-" + release_label}
@@ -54,13 +57,16 @@ pipeline {
 
   options {
     timestamps()
+    disableConcurrentBuilds()
   }
 
   stages {
     stage("Configure build parameters") {
-      agent { label('master') }
+      agent any
       steps {
         script {
+          library("tailor-meta@${params.tailor_meta}")
+
           def overwriteReleaseLabelRaw = params.overwrite_release_label
           def overwriteReleaseLabel = ''
           if (overwriteReleaseLabelRaw instanceof CharSequence) {
@@ -88,6 +94,10 @@ pipeline {
             selector: upstream(fallbackToLastSuccessful: true),
           )
           stash(name: 'rosdistro', includes: 'rosdistro/**')
+          dir('tailor-distro') {
+            checkout(scm)
+          }
+          stash(name: 'tailor-distro', includes: 'tailor-distro/**')
         }
       }
       post {
@@ -98,49 +108,80 @@ pipeline {
     }
 
     stage("Build and test tailor-distro") {
+      agent none
+      steps {
+        script {
+          def jobs = ['amd64', 'arm64'].collectEntries { architecture ->
+            [(architecture): { node(builderLabels[architecture]) {
+              try {
+                sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
+                sh 'docker version'
+                unstash(name: 'tailor-distro')
+                unstash(name: 'rosdistro')
+                def image_label = parentImage(params.release_label, params.docker_registry) + '-' + architecture
+                def cache_label = parentCacheImage(params.release_label, architecture, params.docker_registry)
+                def parent_image
+                withEnv(['DOCKER_BUILDKIT=1']) {
+                  try {
+                    docker.withRegistry(params.docker_registry, docker_credentials) {
+                      docker.image(cache_label).pull()
+                    }
+                  } catch (all) {
+                    echo("Unable to pull ${cache_label} as a build cache")
+                  }
+                  withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'tailor_aws']]) {
+                    parent_image = docker.build(image_label,
+                      "${params.invalidate_docker_cache ? '--no-cache ' : ''}" +
+                      "--platform linux/${architecture} " +
+                      "-f tailor-distro/environment/Dockerfile --cache-from ${cache_label} " +
+                      "--build-arg AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID " +
+                      "--build-arg AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY " +
+                      "--build-arg AWS_REGION=${params.aws_region} " +
+                      "--build-arg BUILDKIT_INLINE_CACHE=1 " +
+                      "--build-arg APT_REFRESH_KEY=${params.apt_refresh_key} .")
+                  }
+                  docker.withRegistry(params.docker_registry, docker_credentials) {
+                    parent_image.push()
+                    sh "docker tag ${image_label} ${cache_label}"
+                    docker.image(cache_label).push()
+                  }
+                }
+              } finally {
+                cleanDocker()
+                deleteDir()
+              }
+            }}]
+          }
+          parallel(jobs)
+        }
+      }
+      post {
+        failure {
+          script {
+            FAILED_STAGE = "Build and test tailor-distro"
+          }
+        }
+      }
+    }
+
+    stage("Publish tooling image manifest") {
       agent any
       steps {
         script {
-          dir('tailor-distro') {
-            checkout(scm)
-          }
-          stash(name: 'tailor-distro', includes: 'tailor-distro/**')
-          def parent_image_label = parentImage(params.release_label, params.docker_registry)
-          def parent_image = docker.image(parent_image_label)
-
-          withEnv(['DOCKER_BUILDKIT=1']) {
-            try {
-              docker.withRegistry(params.docker_registry, docker_credentials) {parent_image.pull()}
-            } catch (all) {
-              echo("Unable to pull ${parent_image_label} as a build cache")
-            }
-
-            withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'tailor_aws']]) {
-              unstash(name: 'rosdistro')
-              parent_image = docker.build(parent_image_label,
-                "${params.invalidate_docker_cache ? '--no-cache ' : ''}" +
-                "-f tailor-distro/environment/Dockerfile --cache-from ${parent_image_label} " +
-                "--build-arg AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID " +
-                "--build-arg AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY " +
-                "--build-arg AWS_REGION=${params.aws_region} " +
-                "--build-arg BUILDKIT_INLINE_CACHE=1 " +
-                "--build-arg APT_REFRESH_KEY=${params.apt_refresh_key} .")
-            }
-            docker.withRegistry(params.docker_registry, docker_credentials) {
-              parent_image.push()
-            }
+          def image_label = parentImage(params.release_label, params.docker_registry)
+          docker.withRegistry(params.docker_registry, docker_credentials) {
+            sh "docker manifest create ${image_label} ${image_label}-amd64 ${image_label}-arm64"
+            sh "docker manifest push --purge ${image_label}"
           }
         }
       }
       post {
         cleanup {
-          library("tailor-meta@${params.tailor_meta}")
-          cleanDocker()
           deleteDir()
         }
         failure {
           script {
-            FAILED_STAGE = "Build and test tailor-distro"
+            FAILED_STAGE = "Publish tooling image manifest"
           }
         }
       }
@@ -168,6 +209,8 @@ pipeline {
 
             distributions = readYaml(file: recipes_yaml)['os'].collect {
               os, distribution -> distribution }.flatten()
+            architectures = readYaml(file: recipes_yaml)['flavours'].values()
+              .collectMany { flavour -> flavour.get('architectures', ['amd64']) }.unique()
 
             // Stash each recipe configuration individually for parallel build nodes
             recipes.each { recipe_label, recipe_path ->
@@ -200,7 +243,6 @@ pipeline {
           }
         }
         cleanup {
-          library("tailor-meta@${params.tailor_meta}")
           cleanDocker()
           deleteDir()
         }
@@ -234,7 +276,6 @@ pipeline {
                      "${params.force_mirror ? '--force-mirror' : ''} ${params.deploy ? '--publish' : ''}")
                 }
               } finally {
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()
@@ -267,8 +308,13 @@ pipeline {
           parent_image.inside() {
             unstash(name: srcStash(params.release_label))
             unstash(name: 'rosdistro')
-            sh "generate_graphs --recipe $recipes_yaml --release-label $params.release_label --package-release-label ${env.PACKAGE_RELEASE_LABEL} --timestamp $params.timestamp --workspace workspace/ --apt-configs /etc/apt/s3auth.conf"
-            stash(name: graphStash(params.release_label), includes: "${graphs_dir}/**, ${debian_dir}/**")
+            architectures.each { architecture ->
+              sh "generate_graphs --recipe $recipes_yaml --release-label $params.release_label --package-release-label ${env.PACKAGE_RELEASE_LABEL} --timestamp $params.timestamp --workspace workspace/ --apt-configs /etc/apt/s3auth.conf --architecture ${architecture}"
+              distributions.each { distribution ->
+                sh "get_dependency_list --graph ${graphs_dir}/ubuntu-${distribution}-${architecture}-graph.yaml --recipe $recipes_yaml --workspace $workspace_dir"
+              }
+            }
+            stash(name: graphStash(params.release_label), includes: "${graphs_dir}/**, ${debian_dir}/**, ${workspace_dir}/dependencies/**")
           }
         }
       }
@@ -277,7 +323,6 @@ pipeline {
           archiveArtifacts(artifacts: "$debian_dir/Dockerfile*, $graphs_dir/*", allowEmptyArchive: true)
         }
         cleanup {
-          library("tailor-meta@${params.tailor_meta}")
           cleanDocker()
           deleteDir()
         }
@@ -294,38 +339,27 @@ pipeline {
         beforeAgent true
         expression { !params.graph_only }
       }
-      agent any
+      agent none
       steps {
         script {
           def jobs = distributions.collectEntries { distribution ->
-            [distribution, { node {
+            architectures.collectEntries { architecture ->
+            ["${distribution}-${architecture}", { node(builderLabels[architecture]) {
               try {
-                def parent_image = docker.image(parentImage(params.release_label, params.docker_registry))
-                retry(params.retries as Integer) {
-                  docker.withRegistry(params.docker_registry, docker_credentials) {parent_image.pull()}
-                }
-
+                sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
                 def unionBuild = [] as Set
                 def unionRun   = [] as Set
-                parent_image.inside() {
-                  unstash(name: srcStash(params.release_label))
-                  unstash(name: 'rosdistro')
-                  unstash(name: graphStash(params.release_label))
-
-                  sh "get_dependency_list --graph ${graphs_dir}/ubuntu-${distribution}-graph.yaml --recipe $recipes_yaml --workspace $workspace_dir"
-
-                  // A package dependency file is generated by get_dependency_list
-                  def lines = readFile("${workspace_dir}/dependencies/dev-${distribution}-${params.release_label}-dependencies.txt")
+                unstash(name: graphStash(params.release_label))
+                def lines = readFile("${workspace_dir}/dependencies/build-${distribution}-${params.release_label}-${architecture}-dependencies.txt")
                     .split('\n')
                     .collect { it.trim() }
-                    .findAll { it }           // drop blanks
+                    .findAll { it }
 
-                  lines.each { unionBuild << it }
-                }
+                lines.each { unionBuild << it }
                 def UNION_BUILD_DEPENDS = unionBuild.toList().sort().join(' ')
                 def UNION_RUN_DEPENDS   = unionRun.toList().sort().join(' ')
 
-                def bundle_image_label = bundleImage(params.release_label, distribution, params.docker_registry)
+                def bundle_image_label = bundleImage(params.release_label, distribution, architecture, params.docker_registry)
                 def bundle_image = docker.image(bundle_image_label)
                 try {
                   docker.withRegistry(params.docker_registry, docker_credentials) {bundle_image.pull()}
@@ -348,7 +382,7 @@ pipeline {
                       def organization = common_config.find{ it.key == "organization" }?.value
                       bundle_image = docker.build(bundle_image_label,
                         "${params.invalidate_docker_cache ? '--no-cache ' : ''} " +
-                        "-f $debian_dir/Dockerfile-${distribution} --cache-from ${bundle_image_label} " +
+                        "-f $debian_dir/Dockerfile-${distribution}-${architecture} --cache-from ${bundle_image_label} " +
                         "--build-arg AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID " +
                         "--build-arg AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY " +
                         "--build-arg UNION_BUILD_DEPENDS='${UNION_BUILD_DEPENDS}' " +
@@ -368,12 +402,11 @@ pipeline {
                   withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'tailor_aws']]) {
                     s3Upload(
                       bucket: params.apt_repo.replace('s3://', ''),
-                      path: "${params.release_label}/dependencies",
+                      path: architecture == 'amd64' ? "${params.release_label}/dependencies" : "${params.release_label}/dependencies/${architecture}",
                       includePathPattern: '*.txt',
                       workingDir: "${workspace_dir}/dependencies",
                     )
                   }
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()
@@ -382,6 +415,7 @@ pipeline {
                   }
               }
             }}]
+            }
           }
           parallel(jobs)
         }
@@ -401,18 +435,21 @@ pipeline {
       steps {
         script {
           def jobs = distributions.collectEntries { distribution ->
-            [distribution, { node {
-              def build_workspace = "${pwd(tmp: true)}/${distribution}"
+            architectures.collectEntries { architecture ->
+            ["${distribution}-${architecture}", { node(builderLabels[architecture]) {
+              def build_workspace = "${pwd(tmp: true)}/${distribution}-${architecture}"
               try {
+                sh "test \"\$(uname -m)\" = ${architecture == 'arm64' ? 'aarch64' : 'x86_64'}"
                 dir(build_workspace) {
                   deleteDir()
                 }
                 sh "mkdir -p '${build_workspace}'"
-                def bundle_image = docker.image(bundleImage(params.release_label, distribution, params.docker_registry))
+                sh "mkdir -p \"\$HOME/tailor/ccache/${architecture}\""
+                def bundle_image = docker.image(bundleImage(params.release_label, distribution, architecture, params.docker_registry))
                 retry(params.retries as Integer) {
                   docker.withRegistry(params.docker_registry, docker_credentials) { bundle_image.pull() }
                 }
-                bundle_image.inside("-v $HOME/tailor/ccache:/ccache -v ${build_workspace}:/tmp/workspace -e CCACHE_DIR=/ccache") {
+                bundle_image.inside("-v $HOME/tailor/ccache/${architecture}:/ccache -v ${build_workspace}:/tmp/workspace -e CCACHE_DIR=/ccache") {
                 // The cache sizes need to be consistent.
                 // If the ccache gets larger than the Jenkins size below it will be discarded.
                 // bundle_image.inside("-v $HOME/tailor/ccache:/ccache -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=4900M") {
@@ -427,20 +464,19 @@ pipeline {
 
                   sh("""
                     ccache -z
-                    build_packages --graph ${graphs_dir}/ubuntu-${distribution}-graph.yaml --workspace workspace --recipe $recipes_yaml --ros-distro ros1 --build-report build-report-${distribution}-ros1.yaml ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
-                    build_packages --graph ${graphs_dir}/ubuntu-${distribution}-graph.yaml --workspace workspace --recipe $recipes_yaml --ros-distro ros2 --build-report build-report-${distribution}-ros2.yaml ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
-                    build_bundles --graph ${graphs_dir}/ubuntu-${distribution}-graph.yaml --recipe $recipes_yaml --workspace ${workspace_dir} ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
+                    build_packages --graph ${graphs_dir}/ubuntu-${distribution}-${architecture}-graph.yaml --workspace workspace --recipe $recipes_yaml --ros-distro ros1 --build-report build-report-${distribution}-${architecture}-ros1.yaml ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
+                    build_packages --graph ${graphs_dir}/ubuntu-${distribution}-${architecture}-graph.yaml --workspace workspace --recipe $recipes_yaml --ros-distro ros2 --build-report build-report-${distribution}-${architecture}-ros2.yaml ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
+                    build_bundles --graph ${graphs_dir}/ubuntu-${distribution}-${architecture}-graph.yaml --recipe $recipes_yaml --workspace ${workspace_dir} ${params.invalidate_colcon_cache ? '--rebuild-all' : ''}
                     ccache -s -v
                   """)
 
-                  archiveArtifacts(artifacts: "build-report-${distribution}-ros1.yaml, build-report-${distribution}-ros2.yaml", allowEmptyArchive: true)
+                  archiveArtifacts(artifacts: "build-report-${distribution}-${architecture}-ros1.yaml, build-report-${distribution}-${architecture}-ros2.yaml", allowEmptyArchive: true)
 
-                  stash(name: packageStash(params.release_label, distribution), includes: "*.deb")
+                  stash(name: packageStash(params.release_label, distribution, architecture), includes: "*.deb")
                 }
               } finally {
                 // Don't archive debs - too big. Consider s3 upload?
                 // archiveArtifacts(artifacts: "log/**", allowEmptyArchive: true)
-                library("tailor-meta@${params.tailor_meta}")
                 try {
                   if (fileExists(".")) {
                     deleteDir()
@@ -458,6 +494,7 @@ pipeline {
                 cleanDocker()
               }
             }}]
+            }
           }
           parallel(jobs)
         }
@@ -471,9 +508,9 @@ pipeline {
         }
         always {
           script {
-            node {
+            node(builderLabels['amd64']) {
               try {
-                def bundle_image = docker.image(bundleImage(params.release_label, 'noble', params.docker_registry))
+                def bundle_image = docker.image(bundleImage(params.release_label, 'noble', 'amd64', params.docker_registry))
                 retry(params.retries as Integer) {
                   docker.withRegistry(params.docker_registry, docker_credentials) { bundle_image.pull() }
                 }
@@ -503,7 +540,9 @@ pipeline {
                 }
 
                 parent_image.inside("-v $HOME/tailor/gpg:/gpg") {
-                  unstash(name: packageStash(params.release_label, distribution))
+                  architectures.each { architecture ->
+                    unstash(name: packageStash(params.release_label, distribution, architecture))
+                  }
                   unstash(name: 'rosdistro')
                   if (params.deploy) {
                     sh("publish_packages *.deb --release-label $params.release_label --apt-repo $params.apt_repo " +
@@ -513,7 +552,6 @@ pipeline {
                   }
                 }
               } finally {
-                library("tailor-meta@${params.tailor_meta}")
                 cleanDocker()
                 try {
                   deleteDir()
@@ -550,7 +588,6 @@ pipeline {
               )
             }
           } finally {
-            library("tailor-meta@${params.tailor_meta}")
             cleanDocker()
             try {
               deleteDir()
@@ -583,7 +620,6 @@ pipeline {
                     )
                   }
                 } finally {
-                  library("tailor-meta@${params.tailor_meta}")
                   cleanDocker()
                   try {
                     deleteDir()

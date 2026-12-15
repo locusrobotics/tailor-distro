@@ -24,7 +24,7 @@ from rosdep2.sources_list import SourcesListLoader
 from rosdep2.lookup import RosdepLookup, ResolutionError
 from rosdep2.rospkg_loader import DEFAULT_VIEW_KEY
 
-from . import distribution_env
+from . import distribution_env, flavours_for_architecture
 from .apt_tools import AptSandbox
 
 logger = logging.getLogger("blossom")
@@ -88,6 +88,7 @@ class GraphPackage:
     apt_candidate_version: str | None = None
     description: str | None = None
     maintainers: str | None = None
+    test_depends: List[str] = field(default_factory=list)
 
     def __hash__(self):
         return hash(self.path)
@@ -199,6 +200,8 @@ class Graph:
     init_apt: bool = True
     merge_dependencies: bool = True
     package_release_label: str | None = None
+    architecture: str = "amd64"
+    selected_roots: Dict[str, List[str]] | None = None
 
     def __hash__(self):
         return hash(self.name)
@@ -300,6 +303,10 @@ class Graph:
             ros1_depends=list(ros1_deps),
             description=package.description,
             maintainers=" ".join([str(p) for p in package.maintainers]),
+            test_depends=[
+                dep.name for dep in package.test_depends
+                if dep.evaluate_condition(conditions) or dep.evaluated_condition
+            ],
         )
 
         # Check if there is an APT candidate for the source package
@@ -354,6 +361,12 @@ class Graph:
         for distro, packages in self.packages.items():
             groups: Dict[str, List[str]] = {}
 
+            for package in packages.values():
+                for dep in package.test_depends:
+                    entry = f"t:{dep}"
+                    if dep in packages and entry not in package.source_depends:
+                        package.source_depends.append(entry)
+
             # First pass, initialize groups, and add dependencies accordingly
             for name, package in packages.items():
                 # Add to list of groups
@@ -391,6 +404,42 @@ class Graph:
 
                     if name not in self.packages["ros1"][depend].ros2_reverse_depends:
                         self.packages["ros1"][depend].ros2_reverse_depends.append(name)
+
+    def select_flavour_roots(self, flavours: dict) -> None:
+        roots: Dict[str, set] = {dist: set() for dist in self.packages}
+        for flavour in flavours.values():
+            for dist, config in flavour["distributions"].items():
+                roots[dist].update(config["root_packages"] or self.packages[dist].keys())
+        for dist, names in roots.items():
+            for name in list(names):
+                names.update(self.all_source_depends(name, dist))
+        for name in roots.get("ros2", set()):
+            roots["ros1"].update(self.packages["ros2"][name].ros1_depends)
+        for name in list(roots.get("ros1", set())):
+            roots["ros1"].update(self.all_source_depends(name, "ros1"))
+        self.selected_roots = {dist: sorted(names) for dist, names in roots.items()}
+        for dist, names in self.selected_roots.items():
+            for name in names:
+                package = self.packages[dist][name]
+                for dep in package.test_depends:
+                    if dep in self.packages[dist]:
+                        continue
+                    try:
+                        definition = self._rosdep_view.lookup(dep)
+                        _, apt_packages = definition.get_rule_for_platform(
+                            os_name=self.os_name,
+                            os_version=self.os_version,
+                            installer_keys=["apt"],
+                            default_installer_key="apt",
+                        )
+                    except (KeyError, ResolutionError) as exc:
+                        raise RuntimeError(
+                            f"Cannot resolve test dependency {dep} of {dist}/{name}"
+                        ) from exc
+                    for apt_package in apt_packages:
+                        entry = f"t:{apt_package}"
+                        if entry not in package.apt_depends:
+                            package.apt_depends.append(entry)
 
     def _recurse_depends(self, depend: str, ros_distro: str, visited=None, rdeps=False):
         dep_type = "reverse_depends" if rdeps else "source_depends"
@@ -447,9 +496,10 @@ class Graph:
         if "ros1" not in self.packages:
             return False
         return any(
-            self.package_needs_rebuild(self.packages["ros1"][dep])
+            self.package_needs_rebuild(self.packages["ros1"][name])
             for dep in package.ros1_depends
             if dep in self.packages["ros1"]
+            for name in [dep, *self.all_source_depends(dep, "ros1")]
         )
 
     @lru_cache
@@ -514,7 +564,11 @@ class Graph:
                 build_list[r] = self.packages[ros_distro][r]
                 add_rdeps(r)  # cascade: rdeps of rdeps also need rebuild
 
-        if root_packages == []:
+        if root_packages == [] and self.selected_roots is not None:
+            root_packages = self.selected_roots.get(ros_distro, [])
+            if not root_packages:
+                return build_list, download_list
+        elif root_packages == []:
             # No packages specified, rebuild all
             root_packages = list(self.packages[ros_distro].keys())
         else:
@@ -581,11 +635,11 @@ class Graph:
         # packages if they exist.
         if self.init_apt:
             sources = [
-                f"deb [arch=amd64 trusted=yes] {self.apt_repo}/{self.release_label}/ubuntu {self.os_version} main",
-                f"deb [arch=amd64 trusted=yes] {self.apt_repo}/{self.release_label}/ubuntu {self.os_version}-mirror {self.os_version}"
+                f"deb [arch={self.architecture} trusted=yes] {self.apt_repo}/{self.release_label}/ubuntu {self.os_version} main",
+                f"deb [arch={self.architecture} trusted=yes] {self.apt_repo}/{self.release_label}/ubuntu {self.os_version}-mirror {self.os_version}"
             ]
 
-            self._apt_sandbox = AptSandbox(sources, local_configs=self.apt_configs)
+            self._apt_sandbox = AptSandbox(sources, local_configs=self.apt_configs, architecture=self.architecture)
             self._apt_cache = self._apt_sandbox.cache
 
         sources_loader = SourcesListLoader.create_default()
@@ -644,6 +698,7 @@ class Graph:
         apt_configs: List[Path] = [],
         init_apt: bool = True,
         package_release_label: str | None = None,
+        architecture: str = "amd64",
     ) -> T:
         """
         Create a Graph object from a recipe.
@@ -651,6 +706,7 @@ class Graph:
         graphs = []
 
         apt_repo = recipe["common"]["apt_repo"]
+        flavours = flavours_for_architecture(recipe, architecture)
 
         for os_name, versions in recipe["os"].items():
             for os_version in versions:
@@ -663,13 +719,14 @@ class Graph:
                     apt_configs=apt_configs,
                     init_apt=init_apt,
                     package_release_label=package_release_label,
+                    architecture=architecture,
                 )
 
                 if init_apt:
                     print("Checking existing meta packages in apt")
                     # Check each flavour and ensure there is no existing meta package
                     # with the same date stamp
-                    for flavour in recipe["flavours"].keys():
+                    for flavour in flavours:
                         deb_name = f"{graph.organization}-{flavour}-{graph.package_name_release_label}"
                         deb_version = f"{graph.build_date}{graph.os_version}"
 
@@ -699,6 +756,7 @@ class Graph:
 
                 # This adds any reverse depends for easier lookup later on.
                 graph.finalize()
+                graph.select_flavour_roots(flavours)
 
                 graphs.append(graph)
 
@@ -711,7 +769,7 @@ class Graph:
 
     @property
     def name(self):
-        return f"{self.os_name}-{self.os_version}-graph"
+        return f"{self.os_name}-{self.os_version}-{self.architecture}-graph"
 
     @property
     def debian_info(self):

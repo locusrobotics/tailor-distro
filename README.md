@@ -10,8 +10,60 @@ archived as Jenkins artifacts.
 Graph-only builds skip upstream mirroring, packaging-environment creation,
 package builds and publishing, S3 uploads and cleanup, and CDN invalidation,
 even if `deploy=true`. The tooling image is still pushed to the Docker registry
-so subsequent stages can use it on other agents. Normal builds continue through
+so subsequent stages can use it on other agents. Both native tooling variants
+are built even for graph-only builds. Normal builds continue through
 all stages and reuse the generated graphs and Dockerfiles.
+
+## Architectures and native builders
+
+Each flavour can declare `architectures: [amd64, arm64]`; omitted lists default
+to `amd64`. Only the dependency closure of flavours selected for an architecture
+is built. The closure includes test dependencies because colcon requires their
+environments even when tests are disabled. They are not added as runtime
+dependencies solely because they are test dependencies. An empty `root_packages` list means all packages in that ROS
+distribution. Declare ROS 1 and ROS 2 roots directly under
+`distributions.ros1.root_packages` and `distributions.ros2.root_packages`;
+both sets become dependencies of the flavour metapackage.
+
+Set `common.architecture_overrides.arm64.cxx_flags` explicitly to avoid using
+amd64-specific flags. Overrides may also contain `env` and
+`distributions.<ros1|ros2>.env`.
+
+The pipeline uses native agents labelled `amazon-linux` for amd64 builds and
+`arm64` for ARM64 builds, retaining the existing EC2 template labels. The
+`builderLabels` mapping in the Jenkinsfile separates these labels from package
+architecture names. Both need Docker and registry access, Git, and the existing
+Jenkins build prerequisites. Shared stages use `agent any` (or unlabelled
+`node` blocks); set the controller's executor count to **0** and ensure all
+eligible agents can run Docker as the Jenkins user. Agents used for signing
+also need the existing `$HOME/tailor/gpg` key mount.
+
+The `tailor_meta` parameter selects the `tailor-meta` shared-library revision.
+It is loaded once during initial configuration, before any parallel builds,
+so cleanup helpers are available without concurrent library loading.
+
+The tooling image is built natively for both architectures, then published as
+a multiarchitecture manifest using the Docker CLI's `manifest` command. Each
+build uses its own tooling-image tag; cache tags are architecture-specific.
+The image includes aptly 1.6.3 with verified amd64/arm64 archive checksums.
+Images, build caches, graphs and package stashes are architecture-specific. Packages from both
+architectures are published to the same APT release.
+
+Upstream mirrors default to amd64; add an `architectures` list to each mirror
+that supplies ARM dependencies, and include both architectures in the published
+mirror's top-level list. An existing mirror without the required published
+indexes must be updated before a non-deploy ARM build can use it. Updating the
+shared mirror publishes to S3 and requires an explicitly authorized deploy.
+The pipeline uses `disableConcurrentBuilds()` to queue overlapping runs of the
+same job, while architecture builds remain parallel within a run. Both sets of
+debs are collected and published together once per Ubuntu release. Separate
+branches, jobs, and external publishers must not modify the same APT release
+concurrently; this job-level safeguard does not coordinate them.
+A normal `deploy=false`
+build still pushes Docker images and performs some S3 uploads and cleanup.
+Before publishing ARM packages, the pipeline also checks that existing
+`Architecture: all` packages are present in the ARM index; it stops rather
+than publishing an incomplete index.
 
 ## Installing packages
 
@@ -30,6 +82,10 @@ echo "deb [arch=amd64] https://artifacts.locusbots.io/hotdog/ubuntu $VERSION_COD
 
 sudo apt-get update && sudo apt-get install -y locusrobotics-dev-hotdog
 ```
+
+For an ARM64 client, use `arch=arm64` in both source lines and install an
+ARM-enabled flavour, such as `locusrobotics-carriage-hotdog`, after it has
+been published.
 
 ## Get a working copy:
 
@@ -236,7 +292,6 @@ staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods toInteger java.lan
 ```
 
 Extra plugins:
-- Lockable Resources plugin
 - Basic Branch Build Strategies Plugin
 - Pipeline Utility Steps
 - Amazon EC2

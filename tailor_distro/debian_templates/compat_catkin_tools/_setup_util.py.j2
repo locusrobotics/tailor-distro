@@ -42,19 +42,21 @@ import errno
 import os
 import platform
 import sys
+import sysconfig
 
 CATKIN_MARKER_FILE = '.catkin'
 
 system = platform.system()
 IS_DARWIN = (system == 'Darwin')
 IS_WINDOWS = (system == 'Windows')
+MULTIARCH = sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu'
 
 # subfolder of workspace prepended to CMAKE_PREFIX_PATH
 ENV_VAR_SUBFOLDERS = {
     'CMAKE_PREFIX_PATH': '',
-    'LD_LIBRARY_PATH' if not IS_DARWIN else 'DYLD_LIBRARY_PATH': ['lib', os.path.join('lib', 'x86_64-linux-gnu')],
+    'LD_LIBRARY_PATH' if not IS_DARWIN else 'DYLD_LIBRARY_PATH': ['lib', os.path.join('lib', MULTIARCH)],
     'PATH': 'bin',
-    'PKG_CONFIG_PATH': [os.path.join('lib', 'pkgconfig'), os.path.join('lib', 'x86_64-linux-gnu', 'pkgconfig')],
+    'PKG_CONFIG_PATH': [os.path.join('lib', 'pkgconfig'), os.path.join('lib', MULTIARCH, 'pkgconfig')],
     'PYTHONPATH': 'lib/python3/dist-packages',
 }
 

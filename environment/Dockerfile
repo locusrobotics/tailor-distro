@@ -43,6 +43,7 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://us-east-1.ec2.archive.ubun
     gnupg \
     sudo \
     bzip2 \
+    unzip \
     apt-transport-s3 \
     python3-dev \
     python3-pip \
@@ -60,9 +61,20 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://us-east-1.ec2.archive.ubun
     locale-gen en_US.UTF-8 && \
     rm -rf /var/lib/apt/lists/*
 
-# Install aptly for managing mirror debs
-RUN curl -LO --output-dir /tmp https://github.com/aptly-dev/aptly/releases/download/v1.5.0/aptly_1.5.0_linux_amd64.tar.gz && \
-    tar xzf /tmp/aptly_1.5.0_linux_amd64.tar.gz --strip-components 1 -C /usr/local/bin
+# Aptly 1.6.3 provides native binaries for both supported builder architectures.
+RUN arch="$(dpkg --print-architecture)" && \
+    case "$arch" in \
+      amd64) sha256=535ed24eb706bc25a316b59d709a7e74e10165f2ffab8552097ba7e4816a3e7e ;; \
+      arm64) sha256=dd0988ebe8bfd547482e55de83f178c14e95d5d829d956ce683e0ca045cdb86c ;; \
+      *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/aptly-dev/aptly/releases/download/v1.6.3/aptly_1.6.3_linux_${arch}.zip" \
+      -o /tmp/aptly.zip && \
+    echo "$sha256  /tmp/aptly.zip" | sha256sum --check && \
+    unzip -j /tmp/aptly.zip "aptly_1.6.3_linux_${arch}/aptly" -d /usr/local/bin && \
+    chmod +x /usr/local/bin/aptly && \
+    aptly version && \
+    rm /tmp/aptly.zip
 
 FROM base AS debs3-build
 

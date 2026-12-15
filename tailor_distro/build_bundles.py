@@ -18,7 +18,7 @@ from debian_packager import (
     environment_package_version
 )
 
-from . import YamlLoadAction
+from . import YamlLoadAction, flavours_for_architecture
 from .blossom import Graph
 
 
@@ -55,6 +55,7 @@ def create_environment_packages(
     package_release_label: str,
     os_version: str,
     build_date: str,
+    architecture: str = "amd64",
 ):
     """
     Bundles the setup/env files at the root of the ROS distribution (e.g. setup.sh)
@@ -157,6 +158,7 @@ def create_environment_packages(
         "James Prestwood <jprestwood@locusrobotics.com>",
         os_version,
         ros1_staging,
+        architecture=architecture,
     )
 
     package_debian(
@@ -166,6 +168,7 @@ def create_environment_packages(
         "James Prestwood <jprestwood@locusrobotics.com>",
         os_version,
         ros2_staging,
+        architecture=architecture,
     )
 
 
@@ -180,7 +183,9 @@ def create_build_tools_packages(graph: Graph, recipe: dict, rebuild_all: bool = 
         )
         built_names = set(built.keys())
 
-        for pkg in graph.packages[ros_dist].values():
+        selected_names = graph.selected_roots.get(ros_dist, []) if graph.selected_roots is not None else graph.packages[ros_dist]
+        for pkg_name in selected_names:
+            pkg = graph.packages[ros_dist][pkg_name]
             # Apt dependency names can be used as-is
             build_depends.update(pkg.build_depends(types=["apt"]))
 
@@ -210,6 +215,7 @@ def create_build_tools_packages(graph: Graph, recipe: dict, rebuild_all: bool = 
             graph.os_version,
             staging_dir,
             run_depends=list(build_depends),
+            architecture=graph.architecture,
         )
 
 def create_bundle_packages(
@@ -233,7 +239,7 @@ def create_bundle_packages(
         force_packages=force_packages_for_distribution(recipe, "ros2"),
     )
 
-    for bundle, bundle_info in recipe["flavours"].items():
+    for bundle, bundle_info in flavours_for_architecture(recipe, graph.architecture).items():
         source_depends = []
         for ros_dist, dist_info in bundle_info["distributions"].items():
             if ros_dist == "ros1":
@@ -310,7 +316,8 @@ def create_bundle_packages(
             graph.os_version,
             staging,
             run_depends=source_depends,
-            build_depends=build_depends
+            build_depends=build_depends,
+            architecture=graph.architecture,
         )
 
 
@@ -350,7 +357,8 @@ def main():
             graph.release_label,
             graph.package_name_release_label,
             graph.os_version,
-            graph.build_date
+            graph.build_date,
+            graph.architecture,
         )
         bundles = executor.submit(
             create_bundle_packages,

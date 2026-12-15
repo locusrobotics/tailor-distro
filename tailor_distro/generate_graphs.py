@@ -28,6 +28,7 @@ def generate_graphs(
     apt_configs: List[pathlib.Path],
     skip_apt: bool,
     package_release_label: str | None = None,
+    architecture: str = "amd64",
 ):
     graphs: List[Graph] = Graph.from_recipe(
         recipe,
@@ -37,6 +38,7 @@ def generate_graphs(
         apt_configs=apt_configs,
         init_apt=(not skip_apt),
         package_release_label=package_release_label,
+        architecture=architecture,
     )
 
     for graph in graphs:
@@ -60,10 +62,11 @@ def generate_graphs(
             release_label=release_label,
             bucket_name=recipe["common"]['apt_repo'][len(SCHEME_S3):],
             bucket_region=recipe["common"].get('apt_region', 'us-east-1'),
+            architecture=architecture,
             **recipe["common"]
         )
 
-        dockerfile = docker_dir / f"Dockerfile-{os_version}"
+        dockerfile = docker_dir / f"Dockerfile-{os_version}-{architecture}"
 
         control = env.get_template("Dockerfile.j2")
         stream = control.stream(**context)
@@ -78,6 +81,7 @@ def main():
     parser.add_argument("--timestamp", type=str, default=datetime.now(timezone.utc).strftime("%Y%m%d.%H%M%S"))
     parser.add_argument("--apt-configs", nargs="+", type=pathlib.Path, default=[])
     parser.add_argument("--skip-apt", action="store_true")
+    parser.add_argument("--architecture", choices=["amd64", "arm64"], default="amd64")
     parser.add_argument(
         "--package-release-label",
         type=str,
@@ -94,6 +98,7 @@ def main():
         args.apt_configs,
         args.skip_apt,
         args.package_release_label,
+        args.architecture,
     )
 
 
