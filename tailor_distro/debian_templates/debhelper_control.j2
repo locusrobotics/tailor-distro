@@ -1,0 +1,14 @@
+Source: {{ debian_name }}
+Maintainer: {{ maintainer }}
+Section: main
+Priority: standard
+Homepage: http://www.locusrobotics.com
+Build-Depends: debhelper-compat (= 13)
+Rules-Requires-Root: no
+
+Package: {{ debian_name }}
+Architecture: amd64
+Depends: {{ run_depends | join(', ') }}
+XB-Build-Depends: {{ build_depends | join(', ') }}
+XB-XBS-Build-Time: {{ build_time }}
+Description: {{ description }}{{ "\n" | safe }}

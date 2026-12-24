@@ -1,8 +1,10 @@
 import os
 import shutil
+import subprocess
 import math
 import time
 
+from email.utils import formatdate
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Event
@@ -13,7 +15,7 @@ from colcon_core.verb.build import BuildVerb
 
 from tailor_distro.blossom import Graph
 
-from . import fix_local_paths, package_debian, environment_debian_info
+from . import DEBIAN_TEMPLATES, fix_local_paths, format_description, package_debian, environment_debian_info
 
 PACKAGING_THREADS = 4
 IGNORE_PATTERNS = [".catkin"]
@@ -112,6 +114,37 @@ def _copy_no_overwrite(src, dst):
     shutil.copy2(src, dst)
 
 
+def _build_with_debhelper(staging, name, version, os_version, package, run_depends, build_depends, build_time):
+    # Each packaging worker needs its own debian/ directory and debhelper state.
+    debian = staging / "debian"
+    runtime = debian / name
+    runtime.mkdir(parents=True)
+    (staging / "opt").rename(runtime / "opt")
+    context = {
+        "debian_name": name,
+        "debian_version": version,
+        "os_version": os_version,
+        "maintainer": package.maintainers,
+        "description": format_description(package.description),
+        "run_depends": run_depends,
+        "build_depends": build_depends,
+        "build_time": build_time,
+        "date": formatdate(localtime=True),
+    }
+    for filename in ("control", "changelog"):
+        template = DEBIAN_TEMPLATES.get_template(f"debhelper_{filename}.j2")
+        template.stream(**context).dump(str(debian / filename))
+
+    env = {**os.environ, "DEB_RULES_REQUIRES_ROOT": "no"}
+    for command in (["dh_strip", "-X/venv/"], ["dh_gencontrol"], ["dh_builddeb", "--destdir=."]):
+        subprocess.run(command, cwd=staging, env=env, check=True)
+    # dpkg omits the epoch, and Ubuntu may emit .ddeb for debug packages.
+    for entry in (debian / "files").read_text().splitlines():
+        archive = entry.split()[0]
+        pkg = archive.split("_", 1)[0]
+        (staging / archive).replace(f"{pkg}_{version}_amd64_{os_version}.deb")
+
+
 def _do_package_debian(name, path, graph, ros_version, optinstall, built_packages, build_time):
     """Core packaging logic for a single .deb."""
     print(f"Packaging {name} as a debian from path {path}")
@@ -154,8 +187,6 @@ def _do_package_debian(name, path, graph, ros_version, optinstall, built_package
         ignore=shutil.ignore_patterns(*IGNORE_PATTERNS),
         symlinks=True
     )
-
-    installed_size = calculate_size(str(staging_dir / "opt"))
 
     # Replace local paths with the correct /opt install location
     fix_local_paths(
@@ -216,6 +247,11 @@ def _do_package_debian(name, path, graph, ros_version, optinstall, built_package
     deb_name = package.debian_name(*graph.debian_info)
     deb_version = package.debian_version(graph.build_date)
 
+    if os.environ.get("TAILOR_SPLIT_DEBUG_SYMBOLS") == "1":
+        _build_with_debhelper(staging_dir, deb_name, deb_version, graph.os_version, package,
+                              run_depends, build_depends, build_time)
+        return
+
     package_debian(
         deb_name,
         deb_version,
@@ -225,7 +261,7 @@ def _do_package_debian(name, path, graph, ros_version, optinstall, built_package
         staging_dir,
         build_depends=build_depends,
         run_depends=run_depends,
-        installed_size=installed_size,
+        installed_size=calculate_size(str(staging_dir / "opt")),
         build_time=build_time
     )
 

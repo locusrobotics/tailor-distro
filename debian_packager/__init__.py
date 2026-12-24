@@ -8,6 +8,11 @@ from typing import List
 
 
 IGNORE_PATTERNS = [".catkin"]
+DEBIAN_TEMPLATES = jinja2.Environment(
+    loader=jinja2.PackageLoader("tailor_distro", "debian_templates"),
+    undefined=jinja2.StrictUndefined,
+    trim_blocks=True,
+)
 
 def is_text_file(path, blocksize=512):
     """
@@ -194,12 +199,6 @@ def package_debian(
     debian_dir = staging_dir / "DEBIAN"
     debian_dir.mkdir()
 
-    env = jinja2.Environment(
-        loader=jinja2.PackageLoader("tailor_distro", "debian_templates"),
-        undefined=jinja2.StrictUndefined,
-        trim_blocks=True,
-    )
-
     context = {
         "debian_name": deb_name,
         "description": format_description(description),
@@ -219,7 +218,7 @@ def package_debian(
     if build_time:
         context["build_time"] = build_time
 
-    control = env.get_template("control.j2")
+    control = DEBIAN_TEMPLATES.get_template("control.j2")
     stream = control.stream(**context)
     stream.dump(str(debian_dir / "control"))
 
