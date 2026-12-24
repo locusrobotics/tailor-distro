@@ -88,6 +88,7 @@ class GraphPackage:
     apt_candidate_version: str | None = None
     description: str | None = None
     maintainers: str | None = None
+    apt_dbgsym_version: str | None = None
 
     def __hash__(self):
         return hash(self.path)
@@ -339,6 +340,15 @@ class Graph:
             # > 0 means v is newer than best
             if apt_pkg.version_compare(v.version, best.version) > 0:
                 best = v
+
+        debug_name = f"{deb_name}-dbgsym"
+        if debug_name in self._apt_cache:
+            for version in self._apt_cache[debug_name].versions:
+                if version.version == best.version and any(
+                    origin.archive == self.os_version for origin in version.origins
+                ):
+                    package.apt_dbgsym_version = best.version
+                    break
 
         return best.version
 

@@ -233,8 +233,44 @@ def create_bundle_packages(
         force_packages=force_packages_for_distribution(recipe, "ros2"),
     )
 
+    def debug_dependencies(ros_dist, root_packages, built_packages) -> list[str]:
+        """Return exact-version debug packages for the bundle roots and their installed dependencies.
+
+        Check local archives for newly built packages and the saved graph for reused ones.
+        Not every runtime package has a debug companion.
+        """
+        packages = set(root_packages)
+        pending = list(packages)
+        while pending:
+            package = graph.packages[ros_dist][pending.pop()]
+            if graph.merge_dependencies:
+                dependencies = package.get_source_depends()
+            else:
+                dependencies = package.run_depends(types=["source"])
+            pending.extend(set(dependencies) - packages)
+            packages.update(dependencies)
+
+        debug_packages = []
+        for package_name in sorted(packages):
+            package = graph.packages[ros_dist][package_name]
+            name = package.debian_name(*graph.debian_info)
+            debug_name = f"{name}-dbgsym"
+            if package_name in built_packages:
+                version = package.debian_version(graph.build_date)
+                archive = Path(f"{debug_name}_{version}_amd64_{graph.os_version}.deb")
+                available = archive.is_file()
+            else:
+                version = package.apt_dbgsym_version
+                available = version is not None
+            if available:
+                debug_packages.append(f"{debug_name} (= {version})")
+        return debug_packages
+
     for bundle, bundle_info in recipe["flavours"].items():
         source_depends = []
+        include_debug = bundle_info.get("include_debug_symbols", False)
+        if not isinstance(include_debug, bool):
+            raise ValueError(f"{bundle}: include_debug_symbols must be a boolean")
         for ros_dist, dist_info in bundle_info["distributions"].items():
             if ros_dist == "ros1":
                 build_list = list(ros1_list.values())
@@ -278,6 +314,9 @@ def create_bundle_packages(
                     )
                 else:
                     raise Exception(f"Package {pkg} is not in the build list or in the APT mirror!")
+
+            if include_debug:
+                source_depends.extend(debug_dependencies(ros_dist, root_packages, pkg_list))
 
         print(f"Creating debian templates for {bundle}. Dependencies: {source_depends}")
 
